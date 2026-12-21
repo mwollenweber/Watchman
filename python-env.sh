@@ -63,17 +63,22 @@ ensure_env() {
     "$py" -m venv --clear env
 }
 
-# Asks the database for its version through the existing env, before
-# requirements.txt replaces that env's Django. Returns 1, leaving the env
-# untouched, if the server is older than $MIN_POSTGRES. Carries on with a note
-# if there's no usable env yet or the database can't be reached.
+# Asks the database server for its version through ./env and returns 1 if it's
+# older than $MIN_POSTGRES. Run it before requirements.txt replaces a working
+# env's Django, so an install on an old server is left as it was, and again
+# before the first migrate on a new install. Returns 0 without a word if
+# there's no env yet, and carries on with a note if the database can't be
+# reached.
 check_postgres() {
+    [ -x env/bin/python ] || return 0
     local version
+    # A bare driver connection: Django's own connect() refuses a server older
+    # than it supports before the server can be asked anything.
     version=$(env/bin/python manage.py shell -c "
 from django.db import connection
-with connection.cursor() as cursor:
-    cursor.execute('SHOW server_version_num')
-    print(cursor.fetchone()[0])
+conn = connection.get_new_connection(connection.get_connection_params())
+print(conn.info.server_version)
+conn.close()
 " 2>/dev/null | tail -n 1)
     if ! [[ "$version" =~ ^[0-9]+$ ]]; then
         echo "Couldn't check the PostgreSQL server version; continuing."
@@ -82,7 +87,7 @@ with connection.cursor() as cursor:
     local major=$((version / 10000))
     if [ "$major" -lt "$MIN_POSTGRES" ]; then
         echo "The PostgreSQL server is version $major; this release needs $MIN_POSTGRES or newer."
-        echo "Upgrade the database server, then run this again. Dependencies weren't changed."
+        echo "Upgrade the database server, then run this again."
         return 1
     fi
 }

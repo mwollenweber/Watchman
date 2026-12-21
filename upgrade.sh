@@ -49,7 +49,7 @@ main() {
 
     source ./python-env.sh
     # Before ensure_env: a rebuilt env has no Django to ask the database with
-    check_postgres
+    check_postgres || { echo "Dependencies weren't changed."; exit 1; }
     ensure_env
     source ./env/bin/activate
     pip install --upgrade pip
