@@ -479,6 +479,16 @@ class SearchTests(TestCase):
         self.assertEqual(run_cert_searches(), 3)
         self.assertEqual(Match.objects.count(), 2)
 
+    @override_settings(CT_MAX_ENRICH_PER_RUN=1)
+    def test_enrichment_is_capped_per_run(self):
+        self.add_search("newcerts")
+        with mock.patch("Watchman.tools.has_mx", return_value=True) as has_mx:
+            self.assertEqual(run_cert_searches(), 3)
+        # Both matches are saved; only the first gets the slow lookups
+        self.assertEqual(Match.objects.count(), 2)
+        self.assertEqual(has_mx.call_count, 1)
+        self.assertEqual(Match.objects.filter(has_mx=True).count(), 1)
+
     @override_settings(CT_MAX_CERT_AGE=30, MAX_NEW_AGE=400)
     def test_purge_new_drops_old_cert_names(self):
         NewCert.objects.filter(name="unrelated.org").update(
@@ -516,7 +526,12 @@ class ViewTests(TestCase):
     def test_json_and_paging(self):
         self.client.force_login(self.user)
         data = self.client.get("/api/newcerts/?per_page=4&page=2").json()
-        self.assertEqual((data["count"], data["total"], data["page"], data["pages"]), (2, 6, 2, 2))
+        self.assertEqual((data["count"], data["page"], data["has_next"]), (2, 2, False))
+        data = self.client.get("/api/newcerts/?per_page=4").json()
+        self.assertEqual((data["count"], data["page"], data["has_next"]), (4, 1, True))
+        response = self.client.get("/newcerts/?per_page=4")
+        self.assertContains(response, "per_page=4&page=2")
+        self.assertContains(self.client.get("/newcerts/?page=9"), "No more hostnames")
         data = self.client.get("/newcerts/?format=json&q=site1&per_page=junk").json()
         self.assertEqual([r["name"] for r in data["results"]], ["site1.example.com"])
         self.assertEqual(data["results"][0]["issuer"], "CN=Test CA")

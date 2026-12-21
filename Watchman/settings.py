@@ -90,6 +90,9 @@ CT_INGEST_INTERVAL = float(os.getenv("CT_INGEST_INTERVAL") or 3600.0)  # seconds
 CT_MATCH_NEWDOMAIN_SEARCHES = (
     os.getenv("CT_MATCH_NEWDOMAIN_SEARCHES") or "true"
 ).lower() in ("1", "true", "yes")
+# New cert matches given MX and website lookups in one run_searches run. The
+# lookups take seconds each; matches past the limit are saved without them.
+CT_MAX_ENRICH_PER_RUN = int(os.getenv("CT_MAX_ENRICH_PER_RUN") or 200)
 NEWCERT_BUCKET_NAME = os.getenv("NEWCERT_BUCKET_NAME") or NEWDOMAIN_BUCKET_NAME
 
 

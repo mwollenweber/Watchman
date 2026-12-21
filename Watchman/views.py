@@ -12,7 +12,6 @@ from django.contrib.auth.forms import (
 )
 from django.contrib.auth import login as auth_login
 from django.views.decorators.http import require_http_methods
-from django.core.paginator import Paginator
 from Watchman.models import Domain, ZoneList, Match, ClientUser, NewDomain, NewCert, CTLog
 from Watchman.enrichments.vt import VT
 from Watchman.tools import (
@@ -321,7 +320,16 @@ def new_certs(request, as_json=False):
         per_page = min(max(int(request.GET.get("per_page", 100)), 1), 1000)
     except ValueError:
         per_page = 100
-    page = Paginator(certs, per_page).get_page(request.GET.get("page"))
+    try:
+        number = max(int(request.GET.get("page", 1)), 1)
+    except ValueError:
+        number = 1
+    # The table holds millions of rows, so there is no COUNT(*) here: one row
+    # past the page says whether there is a next page.
+    offset = (number - 1) * per_page
+    rows = list(certs[offset : offset + per_page + 1])
+    has_next = len(rows) > per_page
+    page = rows[:per_page]
 
     if as_json or request.GET.get("format") == "json":
         results = [
@@ -344,9 +352,8 @@ def new_certs(request, as_json=False):
             {
                 "status": "success",
                 "count": len(results),
-                "total": page.paginator.count,
-                "page": page.number,
-                "pages": page.paginator.num_pages,
+                "page": number,
+                "has_next": has_next,
                 "results": results,
             }
         )
@@ -354,6 +361,9 @@ def new_certs(request, as_json=False):
         "title": "New Certificates",
         "q": q,
         "page": page,
+        "number": number,
+        "per_page": per_page,
+        "has_next": has_next,
         "logs": CTLog.objects.filter(enabled=True, is_current=True).count(),
     }
     return render(request, "newcerts.html", context)

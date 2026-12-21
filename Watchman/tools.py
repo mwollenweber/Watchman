@@ -191,7 +191,13 @@ def run_search(method, criteria, target_list, tolerance=None):
     return match.run(target_list)
 
 
-def save_hits(search, hits):
+def save_hits(search, hits, enrich_budget=None):
+    # Saves a Match for each hit. A new match is enriched (MX and website
+    # lookups, which can take seconds each) unless enrich_budget has run out;
+    # None means no limit. Returns (matches enriched, new matches left
+    # without the lookups).
+    enriched = 0
+    unenriched = 0
     for h in hits:
         try:
             db_hit, created = Match.objects.get_or_create(
@@ -202,8 +208,11 @@ def save_hits(search, hits):
                     "last_modified": timezone.now(),
                 },
             )
-            if created:
+            if created and enrich_budget is not None and enriched >= enrich_budget:
+                unenriched += 1
+            elif created:
                 # Do these enrichments after the record is created so that an error doesn't drop the record
+                enriched += 1
                 db_hit.has_mx = has_mx(h)
                 db_hit.has_website = has_website(h)
                 db_hit.save()
@@ -211,6 +220,7 @@ def save_hits(search, hits):
         except Exception as e:
             # logger.error(e)
             error = f"{e}"
+    return enriched, unenriched
 
 
 def run_searches():
@@ -260,11 +270,19 @@ def run_cert_searches(chunk_size=50000):
     names = pending.values_list("name", flat=True).order_by("name")
     count = 0
     chunk = []
+    # Cert names produce far more matches than new domains, and each MX and
+    # website lookup can take seconds, so only this many matches per run are
+    # enriched. The rest are saved without the lookups.
+    budget = settings.CT_MAX_ENRICH_PER_RUN
+    skipped_enrichment = 0
 
     def search_chunk():
+        nonlocal budget, skipped_enrichment
         for s in search_list:
-            hits = run_search(s.method, s.criteria, chunk, tolerance=s.tolerance)
-            save_hits(s, hits or [])
+            hits = run_search(s.method, s.criteria, chunk, tolerance=s.tolerance) or []
+            enriched, unenriched = save_hits(s, hits, enrich_budget=budget)
+            budget -= enriched
+            skipped_enrichment += unenriched
         NewCert.objects.filter(name__in=chunk).update(is_processed=True)
 
     for name in names.iterator(chunk_size=1000):
@@ -276,6 +294,11 @@ def run_cert_searches(chunk_size=50000):
     if chunk:
         search_chunk()
         count += len(chunk)
+    if skipped_enrichment:
+        logger.warning(
+            f"{skipped_enrichment} cert matches saved without MX and website "
+            f"lookups (CT_MAX_ENRICH_PER_RUN is {settings.CT_MAX_ENRICH_PER_RUN})"
+        )
     logger.info(f"Searched {count} new cert names")
     return count
 
