@@ -240,8 +240,10 @@ def run_searches():
 
 
 def run_cert_searches(chunk_size=50000):
-    # Match hostnames from newly logged certificates. A search opts in with
-    # database "newcerts" (cert names only) or "all" (domains and cert names).
+    # Match hostnames from newly logged certificates. Every active search runs
+    # against them: "newcerts" searches see cert names only, "all" and
+    # "newdomains" see domains and cert names. CT_MATCH_NEWDOMAIN_SEARCHES
+    # set false leaves "newdomains" searches out.
     # Each name is searched once, then marked processed.
     databases = ["newcerts", "all"]
     if settings.CT_MATCH_NEWDOMAIN_SEARCHES:

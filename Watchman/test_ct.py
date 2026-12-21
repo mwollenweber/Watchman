@@ -463,14 +463,20 @@ class SearchTests(TestCase):
         self.assertEqual(run_cert_searches(chunk_size=2), 3)
         self.assertEqual(Match.objects.count(), 2)
 
-    def test_newdomains_searches_skip_certs_unless_enabled(self):
+    def test_newdomains_searches_match_certs_by_default(self):
+        self.add_search("newdomains")
+        self.assertEqual(run_cert_searches(), 3)
+        self.assertEqual(Match.objects.count(), 2)
+
+    @override_settings(CT_MATCH_NEWDOMAIN_SEARCHES=False)
+    def test_newdomains_searches_can_be_kept_off_certs(self):
         self.add_search("newdomains")
         self.assertEqual(run_cert_searches(), 0)
         self.assertEqual(Match.objects.count(), 0)
         # Names stay unprocessed until a search covers them
         self.assertEqual(NewCert.objects.filter(is_processed=True).count(), 0)
-        with self.settings(CT_MATCH_NEWDOMAIN_SEARCHES=True):
-            self.assertEqual(run_cert_searches(), 3)
+        self.add_search("newcerts")
+        self.assertEqual(run_cert_searches(), 3)
         self.assertEqual(Match.objects.count(), 2)
 
     @override_settings(CT_MAX_CERT_AGE=30, MAX_NEW_AGE=400)

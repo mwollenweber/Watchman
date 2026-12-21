@@ -85,9 +85,10 @@ CT_LOG_EXCLUDE = os.getenv("CT_LOG_EXCLUDE") or ""
 CT_CONTACT = os.getenv("CT_CONTACT") or ""
 CT_MAX_CERT_AGE = int(os.getenv("CT_MAX_CERT_AGE") or 30)  # days
 CT_INGEST_INTERVAL = float(os.getenv("CT_INGEST_INTERVAL") or 3600.0)  # seconds
-# Also run searches whose database is "newdomains" against new cert names
+# Searches whose database is "newdomains" also run against new cert names.
+# Set false to limit cert matching to "newcerts" and "all" searches.
 CT_MATCH_NEWDOMAIN_SEARCHES = (
-    os.getenv("CT_MATCH_NEWDOMAIN_SEARCHES") or "false"
+    os.getenv("CT_MATCH_NEWDOMAIN_SEARCHES") or "true"
 ).lower() in ("1", "true", "yes")
 NEWCERT_BUCKET_NAME = os.getenv("NEWCERT_BUCKET_NAME") or NEWDOMAIN_BUCKET_NAME
 

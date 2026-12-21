@@ -172,7 +172,7 @@ Every publicly trusted TLS certificate is recorded in a [Certificate Transparenc
 
 **A run reads a sample, not everything.** The logs take in about 2,500 entries a second between them, over 100 GB a day. Each run reads at most `CT_MAX_ENTRIES_PER_LOG` (10,000) of the newest entries from each log and stops after `CT_MAX_RUN_SECONDS` (900). A log resumes where the last run stopped, and when it has grown by more than the limit the older entries are skipped; the admin shows the skipped count for each log at http://localhost:8000/admin/Watchman/ctlog/. To cover more, raise the limits or run `ingest_certs` more often.
 
-To match cert hostnames, set a search's **Database** to `newcerts` (cert hostnames only) or `all` (new domains and cert hostnames). Searches left on `newdomains` don't run against certs unless `CT_MATCH_NEWDOMAIN_SEARCHES` is `true`. Each hostname is searched once. Matches and alerts work the same as for new domains.
+Your existing searches run against cert hostnames as well as new domains, so there is nothing to set up. Expect more matches than from domains alone: a `substring` search for `acme` also matches `acme.customer.example.net`. Set a search's **Database** to `newcerts` to match cert hostnames only. To keep searches on the default `newdomains` database away from certs, set `CT_MATCH_NEWDOMAIN_SEARCHES` to `false`; a search then needs **Database** `newcerts` or `all` to match them. Each hostname is searched once. Matches and alerts work the same as for new domains.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ To match cert hostnames, set a search's **Database** to `newcerts` (cert hostnam
 | `CT_CONTACT` | | Email or URL sent in the User-Agent. Some logs rate-limit clients that don't identify themselves |
 | `CT_LOG_INCLUDE`, `CT_LOG_EXCLUDE` | | Regexes on the log name, to read only some logs |
 | `CT_MAX_CERT_AGE` | `30` | Days to keep hostnames before `purge_new` deletes them |
-| `CT_MATCH_NEWDOMAIN_SEARCHES` | `false` | Also run `newdomains` searches against cert hostnames |
+| `CT_MATCH_NEWDOMAIN_SEARCHES` | `true` | Run `newdomains` searches against cert hostnames too |
 | `NEWCERT_BUCKET_NAME` | `NEWDOMAIN_BUCKET_NAME` | S3 bucket for each run's list of new hostnames, written as `certs/YYYYMMDD-HHMMSS.txt` |
 
 Browse the hostnames at http://localhost:8000/newcerts/.
