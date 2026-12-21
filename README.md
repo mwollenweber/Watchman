@@ -92,6 +92,8 @@ Pull the latest code, update dependencies (rebuilding `./env` if Python needs up
 ./upgrade.sh [config-file]
 ```
 
+Migrations are committed with the code; the scripts only apply them. After changing a model, run `python manage.py makemigrations` in development and commit the new file. If `upgrade.sh` stops on untracked migration files (left by older versions that generated migrations on the host), delete the files it lists and run it again. If it says one of them changed the database schema, the tables it made already exist: when the committed migration for that change arrives, mark it applied with `python manage.py migrate <app> <migration> --fake` instead of running it.
+
 ## Configuration
 
 `config.rc` is a shell file of `export` statements that every script sources. Pass a different file to any script to use another config (e.g. `prod.rc`).
