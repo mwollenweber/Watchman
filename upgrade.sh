@@ -48,8 +48,9 @@ main() {
     fi
 
     source ./python-env.sh
-    ensure_env
+    # Before ensure_env: a rebuilt env has no Django to ask the database with
     check_postgres
+    ensure_env
     source ./env/bin/activate
     pip install --upgrade pip
     pip install -r requirements.txt
