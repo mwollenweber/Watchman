@@ -30,7 +30,7 @@ It also reads newly issued TLS certificates from the Certificate Transparency lo
 
 - Linux (Debian/Ubuntu or Amazon Linux) or macOS for development
 - Python 3.12+ (the install scripts install it if it's missing)
-- PostgreSQL and Redis (installed by `install.sh`)
+- PostgreSQL 15+ and Redis (installed by `install.sh`)
 - An [ICANN CZDS](https://czds.icann.org/) account with approved access to the zones you want to watch
 - AWS credentials and two S3 buckets: one for full domain lists, one for new-domain lists
 - Optional: a [VirusTotal](https://www.virustotal.com/) API key to enrich alerts

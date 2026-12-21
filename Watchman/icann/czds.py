@@ -3,7 +3,7 @@ import io
 import sys
 import requests
 import json
-import cgi
+from email.message import Message
 import gzip
 import boto3
 from Watchman.models import Domain, DomainLists
@@ -140,10 +140,13 @@ class CZDS:
         status_code = download_zone_response.status_code
         if status_code == 200:
             # Try to get the filename from the header
-            _, option = cgi.parse_header(
-                download_zone_response.headers["content-disposition"]
+            # cgi.parse_header was removed in Python 3.13; email.message parses
+            # the same Content-Disposition syntax.
+            header = Message()
+            header["content-disposition"] = download_zone_response.headers.get(
+                "content-disposition", ""
             )
-            filename = option.get("filename")
+            filename = header.get_filename()
 
             # If could get a filename from the header, then makeup one like [tld].txt.gz
             if not filename:

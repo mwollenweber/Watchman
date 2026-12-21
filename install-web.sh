@@ -160,6 +160,11 @@ set -e
 cd "$APP_DIR"
 mkdir -p tmp
 source ./python-env.sh
+# Before ensure_env and pip, so an existing install on an old server keeps working
+(
+    source "$CONFIG" >/dev/null
+    check_postgres || { echo "Dependencies weren't changed."; exit 1; }
+)
 ensure_env
 source env/bin/activate
 pip install --upgrade pip
@@ -167,6 +172,8 @@ pip install -r requirements.txt
 (
     source "$CONFIG" >/dev/null
     export DEBUG="\${DEBUG:-false}"
+    # A first install had no env to ask the database with until now
+    check_postgres
     python manage.py collectstatic --noinput
     python manage.py migrate
     if ! python manage.py shell -c "import sys; from django.contrib.auth import get_user_model; sys.exit(0 if get_user_model().objects.filter(is_superuser=True).exists() else 1)"; then

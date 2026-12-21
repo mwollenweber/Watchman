@@ -37,6 +37,7 @@ ensure_env || exit 1
 source env/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
+check_postgres || exit 1
 python manage.py migrate
 python manage.py init_zones
 python manage.py enable_zone `echo $ENABLED_ZONES`

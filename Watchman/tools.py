@@ -457,7 +457,7 @@ class MatchEditDistance(MatchMethod):
 def build_message(match):
     # see https://api.slack.com/messaging/webhooks
     domain = match.domain
-    now = datetime.utcnow().isoformat()
+    now = timezone.now().isoformat()
     ref_url = f"{BASE_URL}/api/hits/?id={match.id}&enrich=True"
 
     try:
