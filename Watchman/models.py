@@ -1,9 +1,16 @@
 from datetime import timedelta
 from django.forms.models import model_to_dict
-from django.contrib.postgres.fields.jsonb import JSONField
 from accounts.models import CustomUser
 from django.utils import timezone
 from django.db import models
+
+
+def one_year_ago():
+    # Default for the "last run" timestamps, so new rows count as long overdue.
+    # Must stay a callable: timezone.now() - timedelta(...) written inline is
+    # evaluated once at import, which froze the date and made every
+    # makemigrations run write a new migration. Migrations refer to this name.
+    return timezone.now() - timedelta(days=365)
 
 
 class Client(models.Model):
@@ -74,17 +81,17 @@ class Search(models.Model):
     tolerance = models.IntegerField(default=0, blank=True, null=True)
     created = models.DateTimeField(auto_now_add=True)
     last_updated = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     last_ran = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     update_interval = models.IntegerField(
         default=1440, blank=True, null=True, db_index=True
     )  # in minutes
     is_active = models.BooleanField(default=True, blank=True, db_index=True)
     last_completed = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     is_approved = models.BooleanField(default=True, blank=True, db_index=True)
     method = models.CharField(max_length=20, choices=SEARCH_METHOD_CHOICES)
@@ -128,16 +135,16 @@ class ZoneList(models.Model):
     name = models.CharField(max_length=255, primary_key=True)
     update_interval = models.IntegerField(default=28800, blank=True, null=True)
     last_updated = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     last_completed = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     last_diffed = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     last_error = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     error_message = models.TextField(blank=True, null=True)
     status = models.CharField(
@@ -232,21 +239,21 @@ class Watch(models.Model):
     config = models.JSONField(blank=True, null=True)
     client = models.ForeignKey(Client, on_delete=models.CASCADE)
     last_updated = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     last_ran = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     update_interval = models.IntegerField(
         default=1440, blank=True, null=True, db_index=True
     )  # in minutes
     is_active = models.BooleanField(default=True, blank=True, db_index=True)
     last_completed = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     is_approved = models.BooleanField(default=True, blank=True, db_index=True)
     last_error = models.DateTimeField(
-        blank=True, null=True, default=timezone.now() - timedelta(days=365)
+        blank=True, null=True, default=one_year_ago
     )
     error_message = models.TextField(blank=True, null=True)
     status = models.CharField(
