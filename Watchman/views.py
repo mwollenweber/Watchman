@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 def current_datetime(request):
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     return JsonResponse({"status": "ok", "now": f"{now.isoformat()}"})
 
 
@@ -172,7 +172,7 @@ def search(request):
 def new_domains(request):
     # fixme - this is slow. Lets build this dataset daily and just return a file
     results = []
-    threshold = datetime.utcnow() - timedelta(days=30)
+    threshold = datetime.now(timezone.utc) - timedelta(days=30)
     for domain in NewDomain.objects.filter(
         created__gte=threshold, is_expired=False, is_ignored=False
     ).order_by("created"):
@@ -193,7 +193,7 @@ def new_domains(request):
 
 @require_http_methods(["GET"])
 def public_hits(request):
-    threshold = datetime.utcnow() - timedelta(days=30)
+    threshold = datetime.now(timezone.utc) - timedelta(days=30)
     hit_list = Match.objects.filter(
         created__gte=threshold, is_public=True, is_reviewed=True, is_fp=False
     ).all()
