@@ -1,5 +1,6 @@
 import re
 from datetime import timedelta
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core import mail
@@ -74,6 +75,41 @@ class LoginCodeModelTests(TestCase):
         LoginCode.issue("a@example.com")
         with self.assertRaisesRegex(LoginCodeError, "Too many codes"):
             LoginCode.issue("a@example.com")
+
+
+    def test_attempt_limit_holds_for_stale_copies(self):
+        # Parallel guesses each load the code before any of them saves. The
+        # count has to come from the database, not from those copies.
+        login_code, code = LoginCode.issue("a@example.com")
+        LoginCode.objects.filter(pk=login_code.pk).update(attempts=5)
+        with self.assertRaisesRegex(LoginCodeError, "Too many"):
+            LoginCode.verify("a@example.com", code)
+
+    def test_code_marked_used_elsewhere_does_not_sign_in(self):
+        login_code, code = LoginCode.issue("a@example.com")
+        real_refresh = LoginCode.refresh_from_db
+
+        def used_by_another_request(self, *args, **kwargs):
+            LoginCode.objects.filter(pk=self.pk).update(used_at=timezone.now())
+            return real_refresh(self, *args, **kwargs)
+
+        with mock.patch.object(LoginCode, "refresh_from_db", used_by_another_request):
+            with self.assertRaisesRegex(LoginCodeError, "expired"):
+                LoginCode.verify("a@example.com", code)
+
+    def test_undeliverable_code_can_never_be_verified(self):
+        login_code, code = LoginCode.issue("a@example.com", deliverable=False)
+        self.assertIsNone(code)
+        with self.assertRaisesRegex(LoginCodeError, "not correct"):
+            LoginCode.verify("a@example.com", "000000")
+
+    @override_settings(LOGIN_CODE_MAX_PER_HOUR_PER_IP=2)
+    def test_hourly_limit_per_ip(self):
+        LoginCode.issue("a@example.com", ip="203.0.113.9")
+        LoginCode.issue("b@example.com", ip="203.0.113.9")
+        with self.assertRaisesRegex(LoginCodeError, "your network"):
+            LoginCode.issue("c@example.com", ip="203.0.113.9")
+        LoginCode.issue("c@example.com", ip="203.0.113.10")
 
 
 @override_settings(LOGIN_CODE_RESEND_SECONDS=0)
@@ -156,6 +192,35 @@ class LoginFlowTests(TestCase):
         User.objects.create_user("member@example.com")
         self.request_code("member@example.com")
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_addresses_that_cannot_sign_in_answer_like_ones_that_can(self):
+        User.objects.create_user("gone@example.com", is_active=False)
+        with override_settings(LOGIN_CODE_RESEND_SECONDS=60, OPEN_REGISTRATION=False):
+            for email in ("gone@example.com", "stranger@example.com"):
+                self.assertRedirects(self.request_code(email), reverse("accounts:verify"))
+                response = self.request_code(email)
+                self.assertContains(response, "just sent")
+                response = self.client.post(reverse("accounts:verify"), {"code": "123456"})
+                self.assertContains(response, "not correct")
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertFalse(User.objects.filter(email="stranger@example.com").exists())
+
+    def test_forwarded_header_is_ignored_without_a_proxy(self):
+        self.client.post(
+            reverse("accounts:login"),
+            {"email": "new@example.com"},
+            HTTP_X_FORWARDED_FOR="198.51.100.7",
+        )
+        self.assertEqual(LoginCode.objects.get().requested_ip, "127.0.0.1")
+        with override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
+            self.client.post(
+                reverse("accounts:login"),
+                {"email": "other@example.com"},
+                HTTP_X_FORWARDED_FOR="198.51.100.7, 203.0.113.5",
+            )
+        self.assertEqual(
+            LoginCode.objects.get(email="other@example.com").requested_ip, "203.0.113.5"
+        )
 
     def test_rate_limit_error_is_shown_on_form(self):
         with override_settings(LOGIN_CODE_RESEND_SECONDS=60):

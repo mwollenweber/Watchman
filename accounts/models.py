@@ -4,6 +4,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from django.db import models
+from django.db.models import F
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
@@ -132,11 +133,17 @@ class LoginCode(models.Model):
     # --- issue / verify ------------------------------------------------------
 
     @classmethod
-    def issue(cls, email, ip=None):
+    def issue(cls, email, ip=None, deliverable=True):
         """Create a fresh code for `email`, retiring any outstanding one.
 
         Returns (login_code, plain_code). Raises LoginCodeError when the
-        address has asked for codes too quickly or too often.
+        address or the requesting IP has asked for codes too quickly or too
+        often.
+
+        With deliverable=False the row is recorded but no code can ever match
+        it, and plain_code is None. The views use that for addresses that may
+        not sign in, so those hit the same rate limits and give the same
+        answers as addresses that can.
         """
         email = normalize_email(email)
         now = timezone.now()
@@ -147,6 +154,15 @@ class LoginCode(models.Model):
                 "Too many codes have been requested for that address. "
                 "Please try again in an hour."
             )
+        if ip:
+            from_ip = cls.objects.filter(
+                requested_ip=ip, created__gt=now - timedelta(hours=1)
+            ).count()
+            if from_ip >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_IP:
+                raise LoginCodeError(
+                    "Too many codes have been requested from your network. "
+                    "Please try again in an hour."
+                )
         latest = recent.first()
         if latest:
             wait = settings.LOGIN_CODE_RESEND_SECONDS - (now - latest.created).total_seconds()
@@ -160,10 +176,12 @@ class LoginCode(models.Model):
             expires_at=now
         )
 
-        code = cls.generate_code()
+        code = cls.generate_code() if deliverable else None
         login_code = cls.objects.create(
             email=email,
-            code_hash=cls.hash_code(email, code),
+            # An undeliverable row hashes a long random token, which no
+            # six-digit guess can equal
+            code_hash=cls.hash_code(email, code or secrets.token_hex(32)),
             created=now,
             expires_at=now + timedelta(minutes=settings.LOGIN_CODE_TTL_MINUTES),
             requested_ip=ip,
@@ -187,12 +205,17 @@ class LoginCode(models.Model):
         if login_code is None:
             raise LoginCodeError("That code has expired. Please request a new one.")
 
-        login_code.attempts += 1
-        login_code.save(update_fields=["attempts"])
-
-        if login_code.attempts > settings.LOGIN_CODE_MAX_ATTEMPTS:
+        # Claim the attempt in the database before looking at the guess, so
+        # guesses sent in parallel can't all be checked against one count.
+        claimed = cls.objects.filter(
+            pk=login_code.pk,
+            used_at__isnull=True,
+            attempts__lt=settings.LOGIN_CODE_MAX_ATTEMPTS,
+        ).update(attempts=F("attempts") + 1)
+        if not claimed:
             login_code.invalidate()
             raise LoginCodeError("Too many incorrect attempts. Please request a new code.")
+        login_code.refresh_from_db(fields=["attempts"])
 
         if not constant_time_compare(login_code.code_hash, cls.hash_code(email, code)):
             remaining = settings.LOGIN_CODE_MAX_ATTEMPTS - login_code.attempts
@@ -206,6 +229,10 @@ class LoginCode(models.Model):
                 f"attempt{'s' if remaining != 1 else ''} left."
             )
 
-        login_code.used_at = now
-        login_code.save(update_fields=["used_at"])
+        # Only one request can mark the code used, so it signs in once
+        used = cls.objects.filter(pk=login_code.pk, used_at__isnull=True).update(
+            used_at=now
+        )
+        if not used:
+            raise LoginCodeError("That code has expired. Please request a new one.")
         return True

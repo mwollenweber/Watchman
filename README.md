@@ -130,7 +130,7 @@ There are no usernames or passwords. Every sign-in works the same way:
 2. A six-digit code is emailed to you. It expires in 10 minutes and works once.
 3. Enter the code. You're signed in, and your account is created if the address is new.
 
-Without `EMAIL_HOST` configured, the code is printed in the terminal running the server. Wrong guesses, resends, and the number of codes per hour are limited; the defaults are `LOGIN_CODE_MAX_ATTEMPTS` (5), `LOGIN_CODE_RESEND_SECONDS` (30), `LOGIN_CODE_MAX_PER_HOUR` (5), and `LOGIN_CODE_TTL_MINUTES` (10), all overridable in the config file.
+Without `EMAIL_HOST` configured, the code is printed in the terminal running the server. Wrong guesses, resends, and the number of codes per hour are limited; the defaults are `LOGIN_CODE_MAX_ATTEMPTS` (5), `LOGIN_CODE_RESEND_SECONDS` (30), `LOGIN_CODE_MAX_PER_HOUR` (5 per address), `LOGIN_CODE_MAX_PER_HOUR_PER_IP` (20 per IP address), and `LOGIN_CODE_TTL_MINUTES` (10), all overridable in the config file.
 
 New accounts are plain `client` users. Promote them, set their client, or deactivate them at http://localhost:8000/admin/accounts/customuser/. Admins can also add users there; the user then signs in with their emailed code like everyone else. Set `OPEN_REGISTRATION='false'` to make the admin the only way in.
 

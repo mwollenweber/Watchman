@@ -30,9 +30,12 @@ def _safe_next(request, candidate):
 
 
 def _client_ip(request):
+    # X-Forwarded-For is only believed behind a proxy (USE_X_FORWARDED_PROTO),
+    # and then only its last entry, which the proxy added. Anything before
+    # that was sent by the client.
     forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    if forwarded and getattr(settings, "SECURE_PROXY_SSL_HEADER", None):
+        return forwarded.split(",")[-1].strip()
     return request.META.get("REMOTE_ADDR")
 
 
@@ -40,19 +43,25 @@ def send_login_code(request, email):
     """Issue a code for `email` and send it, unless the address may not sign in.
 
     An address that can't sign in (deactivated, or unknown while registration
-    is closed) gets no email but no error either, so the page can't be used
-    to discover which addresses have accounts.
+    is closed) gets no email, but its request is recorded and rate-limited
+    like any other, so the page answers the same way and can't be used to
+    discover which addresses have accounts.
     """
     User = get_user_model()
     user = User.objects.filter(email__iexact=email).first()
+    deliverable = True
     if user is not None and not user.is_active:
         logger.info("Login code requested for deactivated account %s", email)
-        return
+        deliverable = False
     if user is None and not settings.OPEN_REGISTRATION:
         logger.info("Login code requested for unknown address %s; registration is closed", email)
-        return
+        deliverable = False
 
-    login_code, code = LoginCode.issue(email, ip=_client_ip(request))
+    login_code, code = LoginCode.issue(
+        email, ip=_client_ip(request), deliverable=deliverable
+    )
+    if not deliverable:
+        return
     context = {
         "code": code,
         "ttl": settings.LOGIN_CODE_TTL_MINUTES,

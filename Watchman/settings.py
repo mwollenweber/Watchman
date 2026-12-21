@@ -99,6 +99,8 @@ LOGIN_CODE_TTL_MINUTES = int(os.getenv("LOGIN_CODE_TTL_MINUTES") or 10)
 LOGIN_CODE_MAX_ATTEMPTS = int(os.getenv("LOGIN_CODE_MAX_ATTEMPTS") or 5)
 LOGIN_CODE_RESEND_SECONDS = int(os.getenv("LOGIN_CODE_RESEND_SECONDS") or 30)
 LOGIN_CODE_MAX_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR") or 5)
+# Codes one IP address may request in an hour, across all email addresses
+LOGIN_CODE_MAX_PER_HOUR_PER_IP = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR_PER_IP") or 20)
 
 # Outgoing email, used to deliver login codes. Without EMAIL_HOST, codes are
 # printed to the server console instead of sent.
