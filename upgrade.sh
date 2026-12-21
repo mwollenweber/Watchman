@@ -18,6 +18,7 @@ main() {
     git pull
     source ./python-env.sh
     ensure_env
+    check_postgres
     source ./env/bin/activate
     pip install --upgrade pip
     pip install -r requirements.txt

@@ -4,6 +4,8 @@
 # with the system package manager if needed.
 
 MIN_PYTHON="3.12"
+# The oldest PostgreSQL server the pinned Django supports (Django 6.1: 15)
+MIN_POSTGRES="15"
 
 python_ok() {
     "$1" -c "import sys; sys.exit(sys.version_info < tuple(map(int, '$MIN_PYTHON'.split('.'))))" 2>/dev/null
@@ -59,4 +61,28 @@ ensure_env() {
         echo "Creating env with $py ($("$py" --version))"
     fi
     "$py" -m venv --clear env
+}
+
+# Asks the database for its version through the existing env, before
+# requirements.txt replaces that env's Django. Returns 1, leaving the env
+# untouched, if the server is older than $MIN_POSTGRES. Carries on with a note
+# if there's no usable env yet or the database can't be reached.
+check_postgres() {
+    local version
+    version=$(env/bin/python manage.py shell -c "
+from django.db import connection
+with connection.cursor() as cursor:
+    cursor.execute('SHOW server_version_num')
+    print(cursor.fetchone()[0])
+" 2>/dev/null | tail -n 1)
+    if ! [[ "$version" =~ ^[0-9]+$ ]]; then
+        echo "Couldn't check the PostgreSQL server version; continuing."
+        return 0
+    fi
+    local major=$((version / 10000))
+    if [ "$major" -lt "$MIN_POSTGRES" ]; then
+        echo "The PostgreSQL server is version $major; this release needs $MIN_POSTGRES or newer."
+        echo "Upgrade the database server, then run this again. Dependencies weren't changed."
+        return 1
+    fi
 }
