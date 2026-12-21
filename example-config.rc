@@ -21,3 +21,12 @@ export EMAIL_HOST_PASSWORD=''
 export EMAIL_FROM=''
 # Set to false to stop unknown email addresses from registering themselves.
 export OPEN_REGISTRATION='true'
+# Web service (install-web.sh / run-web.sh). DEBUG is off under run-web.sh unless set here.
+# DJANGO_SECRET_KEY is required with DEBUG off; install-web.sh generates one if it's missing.
+export DJANGO_SECRET_KEY=''
+# Extra hostnames the site answers for; the host in BASE_URL is always allowed.
+export ALLOWED_HOSTS=''
+export WEB_BIND='0.0.0.0:8000'
+export WEB_WORKERS=3
+# Set to true behind a load balancer or proxy that terminates TLS.
+export USE_X_FORWARDED_PROTO='false'
