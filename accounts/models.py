@@ -195,6 +195,20 @@ class LoginCode(models.Model):
         return login_code, code
 
     @classmethod
+    def record_refused(cls, email, ip=None):
+        """Note a request that was turned away before any code was made (an
+        address that may not register). It counts towards the hourly limits,
+        so the checks behind the refusal can't be run without limit."""
+        now = timezone.now()
+        return cls.objects.create(
+            email=normalize_email(email),
+            code_hash=cls.hash_code(email, secrets.token_hex(32)),
+            created=now,
+            expires_at=now,
+            requested_ip=ip,
+        )
+
+    @classmethod
     def check_limits(cls, email, ip=None, now=None, claimed=None):
         """Raise LoginCodeError if a code for `email` may not be requested
         from `ip` now.
@@ -247,7 +261,9 @@ class LoginCode(models.Model):
                 )
         if claimed is not None:
             recent = recent.filter(pk__lt=claimed.pk)
-        latest = recent.first()
+        # Refused requests (expired the moment they were made) count above,
+        # but aren't a code that was "just sent"
+        latest = recent.filter(expires_at__gt=F("created")).first()
         if latest:
             wait = settings.LOGIN_CODE_RESEND_SECONDS - (now - latest.created).total_seconds()
             if wait > 0:
@@ -364,3 +380,29 @@ class LoginCode(models.Model):
         if not used:
             raise LoginCodeError("That code has expired. Please request a new one.")
         return True
+
+class EmailDomainRule(models.Model):
+    """An override of the free-email-provider list (accounts/data/free_email_domains.txt).
+
+    "block" stops addresses at a domain from registering; "allow" lets a
+    domain on the list through. A rule covers the domain's subdomains.
+    """
+
+    BLOCK = "block"
+    ALLOW = "allow"
+    ACTION_CHOICES = ((BLOCK, "Block registration"), (ALLOW, "Allow registration"))
+
+    domain = models.CharField(max_length=255, unique=True)
+    action = models.CharField(max_length=8, choices=ACTION_CHOICES, default=BLOCK)
+    note = models.CharField(max_length=255, blank=True, default="")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["domain"]
+
+    def save(self, *args, **kwargs):
+        self.domain = (self.domain or "").strip().strip(".").lower()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.action} {self.domain}"

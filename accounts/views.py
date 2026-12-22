@@ -13,6 +13,7 @@ from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods, require_POST
 
+from .email_domains import EmailDomainError, business_domain
 from .forms import CodeForm, EmailForm
 from .models import LoginCode, LoginCodeError
 
@@ -150,6 +151,33 @@ def send_login_code(request, email, replaces=None):
     return login_code
 
 
+def check_can_register(email):
+    """Turn away a new address that isn't a business address.
+
+    Raises EmailDomainError. Existing accounts are not checked, so an admin
+    can still create a user at any address. That does mean an address at a
+    free provider answers differently when it has an account; only
+    admin-created users can be in that position.
+    """
+    if not settings.OPEN_REGISTRATION:
+        return
+    if get_user_model().objects.filter(email__iexact=email).exists():
+        return
+    business_domain(email, check_mx=True)
+
+
+def provision(user):
+    # Attach the user to the client for their email domain, creating it
+    # (pending approval) if they are the first from that domain. A failure
+    # here must not stop the sign-in; the dashboard tries again.
+    from Watchman.onboarding import provision_user
+
+    try:
+        provision_user(user)
+    except Exception:
+        logger.error("Could not set up a client for %s", user.email, exc_info=True)
+
+
 @require_http_methods(["GET", "POST"])
 def login(request):
     """Step 1: ask for an email address and send it a code.
@@ -172,9 +200,17 @@ def login(request):
             replaces = None
             if request.session.get(SESSION_EMAIL) == email:
                 replaces = request.session.get(SESSION_CODE)
+            ip = _client_ip(request)
             try:
+                # Limits first: the registration check can wait seconds on DNS
+                LoginCode.check_limits(email, ip)
+                try:
+                    check_can_register(email)
+                except EmailDomainError:
+                    LoginCode.record_refused(email, ip)
+                    raise
                 login_code = send_login_code(request, email, replaces=replaces)
-            except LoginCodeError as exc:
+            except (EmailDomainError, LoginCodeError) as exc:
                 form.add_error("email", str(exc))
             else:
                 request.session[SESSION_EMAIL] = email
@@ -224,6 +260,7 @@ def verify(request):
                     request.session.pop(SESSION_EMAIL, None)
                     request.session.pop(SESSION_CODE, None)
                     auth_login(request, user)
+                    provision(user)
                     return redirect(_safe_next(request, next_url))
     else:
         form = CodeForm()

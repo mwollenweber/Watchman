@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4">
+    <h1 class="h3">Lookalikes of {{ client.domain|default:client.name }}</h1>
+
+    {% if pending_members %}
+    <div class="alert alert-info">
+        {{ pending_members }} coworker{{ pending_members|pluralize }} asked to join.
+        <a href="{% url 'team' %}" class="alert-link">Review on the Team page</a>
+    </div>
+    {% endif %}
+    {% if awaiting_first_run %}
+    <div class="alert alert-secondary">
+        Your first results, covering names already on record, appear after the next daily run.
+    </div>
+    {% endif %}
+
+    <ul class="nav nav-tabs my-3">
+        <li class="nav-item"><a class="nav-link {% if show == 'open' %}active{% endif %}" href="?show=open">Open ({{ open_count }})</a></li>
+        <li class="nav-item"><a class="nav-link {% if show == 'dismissed' %}active{% endif %}" href="?show=dismissed">Dismissed ({{ dismissed_count }})</a></li>
+        <li class="nav-item"><a class="nav-link {% if show == 'all' %}active{% endif %}" href="?show=all">All</a></li>
+    </ul>
+
+    {% if page.object_list %}
+    <div class="table-responsive">
+    <table class="table table-sm align-middle">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Why</th>
+                <th>Website</th>
+                <th>Email</th>
+                <th>First seen</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for match in page %}
+            <tr>
+                <td>
+                    <code>{{ match.domain }}</code>
+                    {% if not match.is_reviewed %}<span class="badge text-bg-primary">new</span>{% endif %}
+                    {% if match.is_fp %}<span class="badge text-bg-secondary">false positive</span>{% elif match.is_ignored %}<span class="badge text-bg-secondary">yours</span>{% endif %}
+                </td>
+                <td>{{ match.reason|default:match.search.method }}</td>
+                <td>{{ match.has_website|yesno:"yes,no" }}</td>
+                <td>{{ match.has_mx|yesno:"yes,no" }}</td>
+                <td class="text-nowrap">{{ match.created|date:"Y-m-d" }}</td>
+                <td class="text-end text-nowrap">
+                    <form method="POST" action="{% url 'match_action' match.id %}" class="d-inline">
+                        {% csrf_token %}
+                        <input type="hidden" name="return" value="{{ request.get_full_path }}">
+                        {% if match.is_fp or match.is_ignored %}
+                        <button name="action" value="reopen" class="btn btn-outline-secondary btn-sm">Reopen</button>
+                        {% else %}
+                        {% if not match.is_reviewed %}<button name="action" value="reviewed" class="btn btn-outline-secondary btn-sm">Seen</button>{% endif %}
+                        <button name="action" value="fp" class="btn btn-outline-secondary btn-sm">False positive</button>
+                        {% if member.is_admin %}<button name="action" value="ours" class="btn btn-outline-secondary btn-sm">This is ours</button>{% endif %}
+                        {% endif %}
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+    {% if page.has_other_pages %}
+    <nav class="d-flex justify-content-between">
+        <span>{% if page.has_previous %}<a href="?show={{ show }}&page={{ page.previous_page_number }}">Newer</a>{% endif %}</span>
+        <span class="text-body-secondary">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+        <span>{% if page.has_next %}<a href="?show={{ show }}&page={{ page.next_page_number }}">Older</a>{% endif %}</span>
+    </nav>
+    {% endif %}
+    {% else %}
+    <p class="text-body-secondary py-3">
+        {% if show == "open" %}No open lookalikes. You'll get an email when one is found.{% else %}Nothing here.{% endif %}
+    </p>
+    {% endif %}
+
+    <h2 class="h5 mt-5">Your domains</h2>
+    <p class="text-body-secondary">Names under these are never reported. {% if member.is_admin %}Use "This is ours" on a match to add one.{% else %}Your team's admin can add one from a match.{% endif %}</p>
+    <ul class="list-group" style="max-width: 32rem">
+        <li class="list-group-item"><code>{{ client.domain }}</code> <span class="text-body-secondary">from your email address</span></li>
+        {% for owned in owned_domains %}
+        <li class="list-group-item d-flex justify-content-between align-items-center">
+            <code>{{ owned.domain }}</code>
+            {% if member.is_admin %}
+            <form method="POST" action="{% url 'owned_domain_remove' owned.id %}">
+                {% csrf_token %}
+                <button class="btn btn-outline-secondary btn-sm">Remove</button>
+            </form>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+</div>
+{% endblock content %}

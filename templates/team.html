@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4">
+    <h1 class="h3">Team for {{ client.domain|default:client.name }}</h1>
+    <p class="text-body-secondary">
+        Anyone with an email address at {{ client.domain }} can ask to join by signing in.
+        {% if member.is_admin %}You approve them here.{% else %}Your team's admin approves them.{% endif %}
+        {% if seats_left is not None %}{{ seats_left }} seat{{ seats_left|pluralize }} left.{% endif %}
+    </p>
+
+    {% if requests %}
+    <h2 class="h5 mt-4">Waiting for approval</h2>
+    <table class="table align-middle" style="max-width: 48rem">
+        <tbody>
+            {% for other in requests %}
+            <tr>
+                <td>{{ other.user.email }}</td>
+                <td class="text-body-secondary">asked {{ other.created|date:"Y-m-d" }}</td>
+                <td class="text-end">
+                    {% if member.is_admin %}
+                    <form method="POST" action="{% url 'team_action' other.id %}" class="d-inline">
+                        {% csrf_token %}
+                        <button name="action" value="approve" class="btn btn-primary btn-sm">Approve</button>
+                        <button name="action" value="remove" class="btn btn-outline-secondary btn-sm">Decline</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    {% if declined %}
+    <h2 class="h5 mt-4">Declined or removed</h2>
+    <table class="table align-middle" style="max-width: 48rem">
+        <tbody>
+            {% for other in declined %}
+            <tr>
+                <td>{{ other.user.email }}</td>
+                <td class="text-body-secondary">{{ other.declined_at|date:"Y-m-d" }}</td>
+                <td class="text-end">
+                    {% if member.is_admin %}
+                    <form method="POST" action="{% url 'team_action' other.id %}" class="d-inline">
+                        {% csrf_token %}
+                        <button name="action" value="approve" class="btn btn-outline-secondary btn-sm">Approve after all</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    <h2 class="h5 mt-4">Members</h2>
+    <table class="table align-middle" style="max-width: 48rem">
+        <tbody>
+            {% for other in members %}
+            <tr>
+                <td>{{ other.user.email }}{% if other.id == member.id %} <span class="text-body-secondary">(you)</span>{% endif %}</td>
+                <td class="text-body-secondary">{% if other.is_admin %}Admin{% else %}Member{% endif %}</td>
+                <td class="text-end">
+                    {% if member.is_admin and other.id != member.id %}
+                    <form method="POST" action="{% url 'team_action' other.id %}" class="d-inline">
+                        {% csrf_token %}
+                        <button name="action" value="remove" class="btn btn-outline-secondary btn-sm">Remove</button>
+                    </form>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock content %}

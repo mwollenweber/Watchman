@@ -21,6 +21,11 @@ export EMAIL_HOST_PASSWORD=''
 export EMAIL_FROM=''
 # Set to false to stop unknown email addresses from registering themselves.
 export OPEN_REGISTRATION='true'
+# A business that signs up is monitored only after an admin approves it.
+# Set to false to start monitoring as soon as its first user signs in.
+export SIGNUP_REQUIRES_APPROVAL='true'
+# Extra addresses emailed when a business is waiting for approval (superusers always are)
+export SIGNUP_NOTIFY_EMAILS=''
 # Web service (install-web.sh / run-web.sh). DEBUG is off under run-web.sh unless set here.
 # DJANGO_SECRET_KEY is required with DEBUG off; install-web.sh generates one if it's missing.
 export DJANGO_SECRET_KEY=''

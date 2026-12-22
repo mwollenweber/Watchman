@@ -5,10 +5,10 @@ from .models import CustomUser, LoginCode, normalize_email
 
 class EmailForm(forms.Form):
     email = forms.EmailField(
-        label="Email address",
+        label="Work email",
         max_length=254,
         widget=forms.EmailInput(
-            attrs={"autofocus": True, "autocomplete": "email", "placeholder": "you@example.com"}
+            attrs={"autofocus": True, "autocomplete": "email", "placeholder": "you@yourcompany.com"}
         ),
     )
 

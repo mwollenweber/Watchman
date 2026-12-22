@@ -1,0 +1,7 @@
+Your account is approved. Watchman is now watching newly registered domains and newly issued TLS certificates for lookalikes of {{ client.domain|default:client.name }}.
+
+Your first results, covering names registered before you signed up, will be on your dashboard after the next daily run:
+
+    {{ base_url }}/dashboard/
+
+You'll get an email when new lookalikes turn up. You can change that, or send alerts to Slack, under Alerts.

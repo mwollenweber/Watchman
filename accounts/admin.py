@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 
 from .forms import AdminUserAddForm, AdminUserChangeForm
-from .models import CustomUser, LoginCode
+from .models import CustomUser, EmailDomainRule, LoginCode
 
 
 @admin.register(CustomUser)
@@ -59,3 +59,10 @@ class LoginCodeAdmin(admin.ModelAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(EmailDomainRule)
+class EmailDomainRuleAdmin(admin.ModelAdmin):
+    list_display = ("domain", "action", "note", "created")
+    list_filter = ("action",)
+    search_fields = ("domain", "note")
