@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+
+{% block content %}
+<br><br>
+        <div class="container">
+            <h1>New Certificates</h1>
+            <form method="GET" class="row g-2 align-items-center my-3">
+                <div class="col-auto">
+                    <input type="search" name="q" class="form-control" placeholder="Hostname contains" value="{{ q }}">
+                </div>
+                <div class="col-auto">
+                    <button type="submit" class="btn btn-primary">Search</button>
+                    <a href="?" class="btn btn-outline-secondary">Clear</a>
+                </div>
+            </form>
+
+            {% if page %}
+            <p class="text-body-secondary">
+                Hostnames{% if q %} containing "{{ q }}"{% endif %}, newest first, read from {{ logs }} Certificate Transparency log{{ logs|pluralize }}
+            </p>
+            <table class="table table-striped table-sm">
+                <thead>
+                    <tr>
+                        <th>Hostname</th>
+                        <th>Issuer</th>
+                        <th>Valid from</th>
+                        <th>Log</th>
+                        <th>First seen</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for c in page %}
+                    <tr>
+                        <td>{% if c.is_wildcard %}*.{% endif %}{{ c.name }}</td>
+                        <td>{{ c.issuer }}</td>
+                        <td>{{ c.not_before|date:"Y-m-d" }}</td>
+                        <td>{{ c.log }}</td>
+                        <td>{{ c.created|date:"Y-m-d H:i" }} UTC</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+            <nav class="d-flex align-items-center gap-3">
+                {% if number > 1 %}
+                <a class="btn btn-outline-secondary btn-sm" href="?q={{ q|urlencode }}&per_page={{ per_page }}&page={{ number|add:"-1" }}">Newer</a>
+                {% endif %}
+                <span class="text-body-secondary">Page {{ number }}</span>
+                {% if has_next %}
+                <a class="btn btn-outline-secondary btn-sm" href="?q={{ q|urlencode }}&per_page={{ per_page }}&page={{ number|add:"1" }}">Older</a>
+                {% endif %}
+            </nav>
+            {% elif number > 1 %}
+            <p>No more hostnames. <a href="?q={{ q|urlencode }}&per_page={{ per_page }}">Back to the newest</a>.</p>
+            {% elif q %}
+            <p>No new certificates with a hostname containing "{{ q }}".</p>
+            {% else %}
+            <p>No new certificates yet. Run <code>python manage.py ingest_certs</code>.</p>
+            {% endif %}
+        </div>
+
+{% endblock content %}

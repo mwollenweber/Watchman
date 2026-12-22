@@ -77,6 +77,33 @@ DOMAIN_BUCKET_NAME = os.getenv("DOMAIN_BUCKET_NAME") or "domainlists"
 NEWDOMAIN_BUCKET_NAME = os.getenv("NEWDOMAIN_BUCKET_NAME") or "newdomainlists"
 MIN_DOMAIN_LIST_LENGTH = os.getenv("MIN_DOMAIN_LIST_LENGTH") or 10
 
+# Certificate Transparency ingest (ingest_certs)
+CT_ENABLED = (os.getenv("CT_ENABLED") or "true").lower() in ("1", "true", "yes")
+CT_LOG_LIST_URL = (
+    os.getenv("CT_LOG_LIST_URL")
+    or "https://www.gstatic.com/ct/log_list/v3/log_list.json"
+)
+# Newest entries read from each log per run; anything older is skipped
+CT_MAX_ENTRIES_PER_LOG = int(os.getenv("CT_MAX_ENTRIES_PER_LOG") or 10000)
+CT_MAX_RUN_SECONDS = int(os.getenv("CT_MAX_RUN_SECONDS") or 900)
+CT_CONCURRENCY = int(os.getenv("CT_CONCURRENCY") or 16)
+# Regexes on the log name, e.g. CT_LOG_INCLUDE="Let's Encrypt|Google"
+CT_LOG_INCLUDE = os.getenv("CT_LOG_INCLUDE") or ""
+CT_LOG_EXCLUDE = os.getenv("CT_LOG_EXCLUDE") or ""
+# Email or URL added to the User-Agent. Some logs rate-limit anonymous clients.
+CT_CONTACT = os.getenv("CT_CONTACT") or ""
+CT_MAX_CERT_AGE = int(os.getenv("CT_MAX_CERT_AGE") or 30)  # days
+CT_INGEST_INTERVAL = float(os.getenv("CT_INGEST_INTERVAL") or 3600.0)  # seconds
+# Searches whose database is "newdomains" also run against new cert names.
+# Set false to limit cert matching to "newcerts" and "all" searches.
+CT_MATCH_NEWDOMAIN_SEARCHES = (
+    os.getenv("CT_MATCH_NEWDOMAIN_SEARCHES") or "true"
+).lower() in ("1", "true", "yes")
+# New cert matches given MX and website lookups in one run_searches run. The
+# lookups take seconds each; matches past the limit are saved without them.
+CT_MAX_ENRICH_PER_RUN = int(os.getenv("CT_MAX_ENRICH_PER_RUN") or 200)
+NEWCERT_BUCKET_NAME = os.getenv("NEWCERT_BUCKET_NAME") or NEWDOMAIN_BUCKET_NAME
+
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -119,7 +146,7 @@ else:
     warn("No EMAIL_HOST set; login codes will be printed to the console instead of emailed")
 
 # Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
+# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
 # The built-in key is only for development. With DEBUG off, DJANGO_SECRET_KEY
@@ -179,14 +206,14 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # WhiteNoise goes directly after SecurityMiddleware, per its docs
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
-    "django.middleware.security.SecurityMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",
 ]
 
 ROOT_URLCONF = "Watchman.urls"
@@ -212,7 +239,7 @@ WSGI_APPLICATION = "Watchman.wsgi.application"
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql_psycopg2",
+        "ENGINE": "django.db.backends.postgresql",
         "NAME": DBNAME,
         "USER": DBUSER,
         "PASSWORD": DBPASSWORD,
@@ -223,7 +250,7 @@ DATABASES = {
 
 
 # Password validation
-# https://docs.djangoproject.com/en/4.2/ref/settings/#auth-password-validators
+# https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -242,7 +269,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 
 # Internationalization
-# https://docs.djangoproject.com/en/4.2/topics/i18n/
+# https://docs.djangoproject.com/en/6.1/topics/i18n/
 
 LANGUAGE_CODE = "en-us"
 
@@ -262,7 +289,7 @@ STATIC_HOST = os.environ.get("DJANGO_STATIC_HOST", "")
 STATIC_URL = STATIC_HOST + "/static/"
 
 # Default primary key field type
-# https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
+# https://docs.djangoproject.com/en/6.1/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

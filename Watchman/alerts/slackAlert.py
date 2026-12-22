@@ -1,7 +1,7 @@
 import logging
-from slack import WebClient
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
 from slack_sdk.webhook import WebhookClient
-from slack.errors import SlackApiError
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +13,7 @@ def sendSlackMessage(apitoken: str, channel: str, message: str) -> None:
         response = client.chat_postMessage(channel=channel, text=message)
         logger.debug(f"Response: {response}")
     except SlackApiError as e:
-        logger.error(f"{e} {response}")
+        logger.error(f"{e} {e.response}")
 
 
 def sendSlackWebhook(url: str, message: str, blocks: list) -> None:

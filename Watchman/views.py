@@ -6,7 +6,7 @@ from django.contrib.auth.decorators import permission_required
 from django.shortcuts import render, redirect
 from django.template import loader
 from django.views.decorators.http import require_http_methods
-from Watchman.models import Domain, ZoneList, Match, ClientUser, NewDomain
+from Watchman.models import Domain, ZoneList, Match, ClientUser, NewDomain, NewCert, CTLog
 from Watchman.enrichments.vt import VT
 from Watchman.tools import (
     NEWDOMAIN_FILE_RE,
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def current_datetime(request):
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     return JsonResponse({"status": "ok", "now": f"{now.isoformat()}"})
 
 
@@ -105,6 +105,10 @@ def search(request):
         data = Domain.objects.filter(domain__icontains=value).all()
         for d in data:
             results.append(d.to_dict())
+    elif search_type == "new_cert":
+        data = NewCert.objects.filter(name__icontains=value)[:1000]
+        for d in data:
+            results.append(d.to_dict())
     elif search_type == "nod":
         return is_nod(request)
     elif search_type == "fqdn":
@@ -124,7 +128,7 @@ def search(request):
 def new_domains(request):
     # fixme - this is slow. Lets build this dataset daily and just return a file
     results = []
-    threshold = datetime.utcnow() - timedelta(days=30)
+    threshold = datetime.now(timezone.utc) - timedelta(days=30)
     for domain in NewDomain.objects.filter(
         created__gte=threshold, is_expired=False, is_ignored=False
     ).order_by("created"):
@@ -145,7 +149,7 @@ def new_domains(request):
 
 @require_http_methods(["GET"])
 def public_hits(request):
-    threshold = datetime.utcnow() - timedelta(days=30)
+    threshold = datetime.now(timezone.utc) - timedelta(days=30)
     hit_list = Match.objects.filter(
         created__gte=threshold, is_public=True, is_reviewed=True, is_fp=False
     ).all()
@@ -253,3 +257,65 @@ def newdomain_file(request, key):
     if not NEWDOMAIN_FILE_RE.match(key):
         raise Http404()
     return redirect(newdomain_file_url(key))
+
+
+@require_http_methods(["GET"])
+@login_required()
+def new_certs(request, as_json=False):
+    # Hostnames from newly logged certificates, newest first. ?q= filters by
+    # substring, ?page= and ?per_page= page through them, ?format=json for JSON.
+    q = request.GET.get("q", "").strip().lower()
+    certs = NewCert.objects.filter(is_ignored=False).order_by("-created", "name")
+    if q:
+        certs = certs.filter(name__icontains=q)
+    try:
+        per_page = min(max(int(request.GET.get("per_page", 100)), 1), 1000)
+    except ValueError:
+        per_page = 100
+    try:
+        number = max(int(request.GET.get("page", 1)), 1)
+    except ValueError:
+        number = 1
+    # The table holds millions of rows, so there is no COUNT(*) here: one row
+    # past the page says whether there is a next page.
+    offset = (number - 1) * per_page
+    rows = list(certs[offset : offset + per_page + 1])
+    has_next = len(rows) > per_page
+    page = rows[:per_page]
+
+    if as_json or request.GET.get("format") == "json":
+        results = [
+            {
+                "name": c.name,
+                "is_wildcard": c.is_wildcard,
+                "issuer": c.issuer,
+                "serial": c.serial,
+                "not_before": c.not_before,
+                "not_after": c.not_after,
+                "is_precert": c.is_precert,
+                "log": c.log,
+                "log_index": c.log_index,
+                "logged_at": c.logged_at,
+                "created": c.created,
+            }
+            for c in page
+        ]
+        return JsonResponse(
+            {
+                "status": "success",
+                "count": len(results),
+                "page": number,
+                "has_next": has_next,
+                "results": results,
+            }
+        )
+    context = {
+        "title": "New Certificates",
+        "q": q,
+        "page": page,
+        "number": number,
+        "per_page": per_page,
+        "has_next": has_next,
+        "logs": CTLog.objects.filter(enabled=True, is_current=True).count(),
+    }
+    return render(request, "newcerts.html", context)
