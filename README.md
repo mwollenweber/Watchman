@@ -108,7 +108,7 @@ Migrations are committed with the code; the scripts only apply them. After chang
 | `NEWDOMAIN_BUCKET_NAME` | S3 bucket for new-domain lists |
 | `VT_APIKEY` | VirusTotal API key (optional) |
 | `BASE_URL` | Public URL of this server, used for links in alerts and login emails |
-| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_FROM` | SMTP server used to send login codes (port 465 uses SSL, 587 uses STARTTLS). With no `EMAIL_HOST`, codes are printed to the server console instead |
+| `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_FROM` | SMTP server used to send login codes (port 465 uses SSL, 587 uses STARTTLS; set `EMAIL_USE_SSL` or `EMAIL_USE_TLS` to choose for another port). With no `EMAIL_HOST`, codes are printed to the server console instead |
 | `SIGNUP_REQUIRES_APPROVAL` | `true` (default): a business that signs up is not monitored until an admin approves it. `false` starts monitoring as soon as its first user signs in |
 | `SIGNUP_CHECK_MX` | `true` (default) refuses new addresses at domains with no MX record |
 | `SIGNUP_MAX_SEATS` | Users a self-registered client may have (5) |
@@ -138,7 +138,7 @@ There are no usernames or passwords. Every sign-in works the same way:
 2. A six-digit code is emailed to you. It expires in 10 minutes and works once.
 3. Enter the code. You're signed in, and your account is created if the address is new.
 
-Without `EMAIL_HOST` configured, the code is printed in the terminal running the server. Wrong guesses, resends, and the number of codes per hour are limited; the defaults are `LOGIN_CODE_MAX_ATTEMPTS` (5 guesses per code), `LOGIN_CODE_RESEND_SECONDS` (30), `LOGIN_CODE_MAX_PER_HOUR` (5 codes per address from one IP address), `LOGIN_CODE_MAX_PER_HOUR_PER_IP` (20 per IP address), `LOGIN_CODE_MAX_FAILURES_PER_HOUR` (25 wrong codes per address, from anywhere), and `LOGIN_CODE_TTL_MINUTES` (10), all overridable in the config file. A code only works in the browser that asked for it, so someone else requesting codes for your address can't cancel yours.
+Without `EMAIL_HOST` configured, the code is printed in the terminal running the server. Wrong guesses, resends, and the number of codes per hour are limited; the defaults are `LOGIN_CODE_MAX_ATTEMPTS` (5 guesses per code), `LOGIN_CODE_RESEND_SECONDS` (30), `LOGIN_CODE_MAX_PER_HOUR` (5 codes per address from one IP address), `LOGIN_CODE_MAX_PER_HOUR_PER_IP` (20 per IP address), `LOGIN_CODE_MAX_FAILURES_PER_HOUR` (25 wrong codes per address, from anywhere), `LOGIN_CODE_MAX_FAILURES_PER_DAY` (75), and `LOGIN_CODE_TTL_MINUTES` (10), all overridable in the config file. A code only works in the browser that asked for it, so someone else requesting codes for your address can't cancel yours.
 
 Deactivate accounts at http://localhost:8000/admin/accounts/customuser/. Admins can also add users there, at any address; the user then signs in with their emailed code like everyone else. Set `OPEN_REGISTRATION='false'` to make the admin the only way in.
 

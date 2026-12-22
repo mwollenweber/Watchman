@@ -155,6 +155,7 @@ class LoginCode(models.Model):
         now = timezone.now()
         cls.check_limits(email, ip, now)
 
+        cls.prune(now)
         if replaces:
             cls.objects.filter(
                 pk=replaces, email=email, used_at__isnull=True, expires_at__gt=now
@@ -171,6 +172,10 @@ class LoginCode(models.Model):
             requested_ip=ip,
         )
         return login_code, code
+
+    # Rows are deleted this long after they were made. The longest look back
+    # is the daily limit on wrong guesses.
+    KEEP_FOR = timedelta(days=2)
 
     @classmethod
     def record_refused(cls, email, ip=None):
@@ -222,11 +227,16 @@ class LoginCode(models.Model):
                 )
 
     @classmethod
-    def recent_failures(cls, email, now=None):
-        """Wrong guesses at `email`'s codes in the last hour, from anywhere."""
+    def prune(cls, now=None):
+        now = now or timezone.now()
+        return cls.objects.filter(created__lt=now - cls.KEEP_FOR).delete()[0]
+
+    @classmethod
+    def recent_failures(cls, email, now=None, window=timedelta(hours=1)):
+        """Wrong guesses at `email`'s codes within `window`, from anywhere."""
         now = now or timezone.now()
         totals = cls.objects.filter(
-            email=normalize_email(email), created__gt=now - timedelta(hours=1)
+            email=normalize_email(email), created__gt=now - window
         ).aggregate(guesses=Sum("attempts"), used=Count("pk", filter=Q(used_at__isnull=False)))
         # A used code's last guess was the right one
         return (totals["guesses"] or 0) - totals["used"]
@@ -259,6 +269,14 @@ class LoginCode(models.Model):
             raise LoginCodeError(
                 "Too many incorrect codes have been entered for this address. "
                 "Please try again in an hour."
+            )
+        if (
+            cls.recent_failures(email, now, window=timedelta(days=1))
+            >= settings.LOGIN_CODE_MAX_FAILURES_PER_DAY
+        ):
+            raise LoginCodeError(
+                "Too many incorrect codes have been entered for this address. "
+                "Please try again tomorrow."
             )
 
         # Claim the attempt in the database before looking at the guess, so

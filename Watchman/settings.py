@@ -131,6 +131,8 @@ LOGIN_CODE_MAX_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR") or 5)
 # Wrong codes entered for one address in an hour, from anywhere. This is what
 # bounds guessing, however many networks the guesses come from.
 LOGIN_CODE_MAX_FAILURES_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_FAILURES_PER_HOUR") or 25)
+# And in a day, so a slow attacker can't keep the hourly limit full for weeks
+LOGIN_CODE_MAX_FAILURES_PER_DAY = int(os.getenv("LOGIN_CODE_MAX_FAILURES_PER_DAY") or 75)
 # Codes one IP address may request in an hour, across all email addresses
 LOGIN_CODE_MAX_PER_HOUR_PER_IP = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR_PER_IP") or 20)
 
@@ -157,8 +159,16 @@ EMAIL_HOST = os.getenv("EMAIL_HOST") or ""
 EMAIL_PORT = int(os.getenv("EMAIL_PORT") or 465)
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER") or ""
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD") or ""
-EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", EMAIL_PORT == 465)
-EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", EMAIL_PORT == 587)
+# The port picks SSL (465) or STARTTLS (587) unless one is set explicitly;
+# setting one turns the other's port default off, since they can't both be on.
+if os.getenv("EMAIL_USE_SSL") or os.getenv("EMAIL_USE_TLS"):
+    EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", False)
+    EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", False)
+else:
+    EMAIL_USE_SSL = EMAIL_PORT == 465
+    EMAIL_USE_TLS = EMAIL_PORT == 587
+if EMAIL_USE_SSL and EMAIL_USE_TLS:
+    raise ImproperlyConfigured("Set EMAIL_USE_SSL or EMAIL_USE_TLS, not both")
 EMAIL_TIMEOUT = 20
 DEFAULT_FROM_EMAIL = os.getenv("EMAIL_FROM") or EMAIL_HOST_USER or "watchman@localhost"
 if EMAIL_HOST:

@@ -14,13 +14,18 @@ import accounts.models
 
 def fill_missing_emails(apps, schema_editor):
     CustomUser = apps.get_model("accounts", "CustomUser")
+    # Every address already in use, so a generated placeholder can't take one
+    # a later user really has
+    taken = {
+        (e or "").strip().lower() for e in CustomUser.objects.values_list("email", flat=True)
+    }
     seen = set()
     for user in CustomUser.objects.order_by("pk"):
         email = (user.email or "").strip().lower()
         if not email or email in seen:
             base = f"{user.username}@placeholder.invalid"
             email, n = base, 1
-            while email in seen:
+            while email in seen or email in taken:
                 n += 1
                 email = f"{user.username}+{n}@placeholder.invalid"
         seen.add(email)

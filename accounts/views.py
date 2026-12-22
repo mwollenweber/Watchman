@@ -223,5 +223,11 @@ def resend(request):
 
 @require_http_methods(["GET", "POST"])
 def logout(request):
-    auth_logout(request)
-    return redirect(reverse("accounts:login"))
+    # Only a POST signs out. A GET (an old link, or another site's <img>)
+    # gets a button, so no other page can sign anyone out.
+    if request.method == "POST":
+        auth_logout(request)
+        return redirect(reverse("accounts:login"))
+    if not request.user.is_authenticated:
+        return redirect(reverse("accounts:login"))
+    return render(request, "accounts/logout.html")
