@@ -8,4 +8,4 @@ If you don't know them, decline the request there.{% else %}This client has no a
 
     {{ base_url }}/admin/Watchman/clientuser/
 
-Select the membership and choose "Approve selected memberships".{% endif %}
+Select the membership and choose "Approve selected memberships", or "Decline or remove selected memberships" to turn it down. Don't delete it: the request comes back the next time they visit.{% endif %}

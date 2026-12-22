@@ -744,6 +744,57 @@ class RejectionTests(TestCase):
         self.assertFalse(EmailDomainRule.objects.filter(domain="acme.com").exists())
 
 
+class SiteAdminDeclineTests(TestCase):
+    """A client with no admin of its own: the site's admins answer requests
+    to join, in the Django admin."""
+
+    def setUp(self):
+        self.root = User.objects.create_superuser("root@watchman.example")
+        Client.objects.create(name="Handmade", domain="handmade.com", is_active=True)
+        self.user = User.objects.create_user("x@handmade.com")
+        self.theirs = self.client_class()
+        self.theirs.force_login(self.user)
+        self.theirs.get(reverse("dashboard"))
+        self.request = ClientUser.objects.get(user=self.user)
+        self.client.force_login(self.root)
+
+    def test_request_goes_to_the_site_admins_with_both_actions_named(self):
+        self.assertEqual(mail.outbox[-1].to, ["root@watchman.example"])
+        self.assertIn("Decline or remove selected memberships", mail.outbox[-1].body)
+
+    def test_declined_in_the_admin_stays_declined(self):
+        mail.outbox.clear()
+        response = self.client.post(
+            "/admin/Watchman/clientuser/",
+            {"action": "decline", "_selected_action": [self.request.pk]},
+            follow=True,
+        )
+        self.assertContains(response, "Declined 1 membership.")
+        for _ in range(2):
+            self.assertContains(
+                self.theirs.get(reverse("dashboard")), "Your request wasn't approved"
+            )
+        self.assertEqual(ClientUser.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(len(mail.outbox), 0)
+        # Gone from the staff dashboard's count, and from the list it links to
+        page = self.client.get(reverse("dashboard"))
+        self.assertNotContains(page, "coworker request")
+        listed = self.client.get(
+            "/admin/Watchman/clientuser/?is_approved__exact=0&declined_at__isempty=1"
+        )
+        self.assertEqual(listed.status_code, 200)
+        self.assertNotContains(listed, "x@handmade.com")
+
+    def test_staff_dashboard_links_to_waiting_requests_only(self):
+        page = self.client.get(reverse("dashboard"))
+        self.assertContains(page, "1 coworker request")
+        self.assertContains(page, "is_approved__exact=0&amp;declined_at__isempty=1")
+        listed = self.client.get(
+            "/admin/Watchman/clientuser/?is_approved__exact=0&declined_at__isempty=1"
+        )
+        self.assertContains(listed, "x@handmade.com")
+
+
 class ReactivationTests(TestCase):
     """A client or search that was switched off reads what it missed."""
 

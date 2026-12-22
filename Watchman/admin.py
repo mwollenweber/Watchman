@@ -118,7 +118,21 @@ class ClientUserAdmin(admin.ModelAdmin):
     list_filter = ["is_approved", ("declined_at", admin.EmptyFieldListFilter)]
     search_fields = ["user__email", "client__name", "client__domain"]
     readonly_fields = ["created", "approved_by"]
-    actions = ["approve"]
+    actions = ["approve", "decline"]
+
+    @admin.action(description="Decline or remove selected memberships")
+    def decline(self, request, queryset):
+        # Not the same as deleting them: a deleted request is set up again,
+        # and the admins emailed again, on the user's next visit
+        count = 0
+        for membership in queryset.select_related("client", "user"):
+            onboarding.decline_member(membership)
+            count += 1
+        self.message_user(
+            request,
+            f"Declined {count} membership{'s' if count != 1 else ''}. They stay "
+            "listed as declined, and can be approved later.",
+        )
 
     @admin.action(description="Approve selected memberships")
     def approve(self, request, queryset):

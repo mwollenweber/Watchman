@@ -24,7 +24,7 @@
     {% if pending_members %}
     <p>
         {{ pending_members }} coworker request{{ pending_members|pluralize }} waiting. Each client's own admin approves these;
-        <a href="/admin/Watchman/clientuser/?is_approved__exact=0">see them in the admin</a>.
+        <a href="/admin/Watchman/clientuser/?is_approved__exact=0&amp;declined_at__isempty=1">see them in the admin</a>.
     </p>
     {% endif %}
 </div>
