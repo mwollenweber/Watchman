@@ -229,6 +229,16 @@ class LoginCode(models.Model):
                     "Too many codes have been requested for that address. "
                     "Please try again in an hour."
                 )
+            # And in a day, so the hourly allowance can't be used up hour
+            # after hour. Rows are kept for longer than that (KEEP_FOR).
+            today = cls.objects.filter(email=email, created__gt=now - timedelta(days=1))
+            if claimed is not None:
+                today = today.exclude(pk=claimed.pk)
+            if today.count() >= settings.LOGIN_CODE_MAX_PER_DAY_PER_ADDRESS:
+                raise LoginCodeError(
+                    "Too many codes have been requested for that address. "
+                    "Please try again tomorrow."
+                )
             from_ip = rows.filter(requested_ip=ip).count()
             if from_ip >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_IP:
                 raise LoginCodeError(
@@ -247,7 +257,7 @@ class LoginCode(models.Model):
                 )
 
     # Rows are deleted this long after they were made. The longest look back
-    # is the daily limit on wrong guesses.
+    # is a day: the daily limits on codes and on wrong guesses.
     KEEP_FOR = timedelta(days=2)
 
     @classmethod

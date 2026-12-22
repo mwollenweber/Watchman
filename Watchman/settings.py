@@ -131,6 +131,8 @@ LOGIN_CODE_MAX_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR") or 5)
 # Codes one address may be sent in an hour from every IP address together,
 # so a pool of addresses can't be used to flood one mailbox
 LOGIN_CODE_MAX_PER_HOUR_PER_ADDRESS = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR_PER_ADDRESS") or 15)
+# And in a day, so that allowance can't be used up hour after hour
+LOGIN_CODE_MAX_PER_DAY_PER_ADDRESS = int(os.getenv("LOGIN_CODE_MAX_PER_DAY_PER_ADDRESS") or 30)
 # Wrong codes entered for one address in an hour, from anywhere. This is what
 # bounds guessing, however many networks the guesses come from.
 LOGIN_CODE_MAX_FAILURES_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_FAILURES_PER_HOUR") or 25)
