@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block content %}
+<br><br>
+        <div class="container">
+            <div class="row justify-content-center">
+                <div class="col-md-5 text-center">
+                    <h1>Sign out</h1>
+                    <p class="text-body-secondary">You're signed in as <strong>{{ user.email }}</strong>.</p>
+                    <form method="POST" action="{% url 'accounts:logout' %}">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-primary w-100">Sign out</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+{% endblock content %}

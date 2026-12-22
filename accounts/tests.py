@@ -87,6 +87,22 @@ class LoginCodeModelTests(TestCase):
         with self.assertRaisesRegex(LoginCodeError, "this address"):
             LoginCode.verify("a@example.com", code, code_id=login_code.pk)
 
+    @override_settings(LOGIN_CODE_MAX_FAILURES_PER_HOUR=100, LOGIN_CODE_MAX_FAILURES_PER_DAY=6)
+    def test_wrong_guesses_are_capped_per_day(self):
+        old, code = LoginCode.issue("a@example.com", ip="198.51.100.1")
+        LoginCode.objects.filter(pk=old.pk).update(
+            attempts=6, created=timezone.now() - timedelta(hours=5)
+        )
+        login_code, code = LoginCode.issue("a@example.com", ip="198.51.100.2")
+        with self.assertRaisesRegex(LoginCodeError, "tomorrow"):
+            LoginCode.verify("a@example.com", code, code_id=login_code.pk)
+
+    def test_old_codes_are_pruned(self):
+        old, _ = LoginCode.issue("a@example.com", ip="198.51.100.1")
+        LoginCode.objects.filter(pk=old.pk).update(created=timezone.now() - timedelta(days=3))
+        LoginCode.issue("b@example.com", ip="198.51.100.1")
+        self.assertFalse(LoginCode.objects.filter(pk=old.pk).exists())
+
     def test_code_issued_on_the_host_works_in_a_web_sign_in(self):
         session_code, _ = LoginCode.issue("a@example.com", ip="203.0.113.9")
         _, host_code = LoginCode.issue("a@example.com")
@@ -305,6 +321,14 @@ class LoginFlowTests(TestCase):
         response = self.client.get(reverse("accounts:login"))
         self.assertRedirects(response, "/", fetch_redirect_response=False)
 
+    def test_get_does_not_sign_out(self):
+        self.client.force_login(User.objects.create_user("old@example.com"))
+        response = self.client.get(reverse("accounts:logout"))
+        self.assertContains(response, "Sign out")
+        self.assertIn("_auth_user_id", self.client.session)
+        self.client.get("/logout", follow=True)
+        self.assertIn("_auth_user_id", self.client.session)
+
     def test_logout(self):
         user = User.objects.create_user("old@example.com")
         self.client.force_login(user)
@@ -391,6 +415,8 @@ class MigrationTests(TransactionTestCase):
         OldUser.objects.create(username="alice", email="Alice@Example.com", password="x", user_type="client")
         OldUser.objects.create(username="bob", email="alice@example.com", password="x", user_type="client")
         OldUser.objects.create(username="carol", email="carol@example.com", password="x", user_type="client")
+        # Already has the placeholder bob would get
+        OldUser.objects.create(username="dave", email="bob@placeholder.invalid", password="x", user_type="client")
 
         executor = MigrationExecutor(connection)
         executor.migrate([("accounts", "0002_passwordless_email_login")])
@@ -401,6 +427,46 @@ class MigrationTests(TransactionTestCase):
         emails = dict(NewUser.objects.values_list("pk", "email"))
         self.assertEqual(
             sorted(emails.values()),
-            ["admin@placeholder.invalid", "alice@example.com", "bob@placeholder.invalid", "carol@example.com"],
+            [
+                "admin@placeholder.invalid", "alice@example.com", "bob+2@placeholder.invalid",
+                "bob@placeholder.invalid", "carol@example.com",
+            ],
         )
         self.assertFalse(hasattr(NewUser, "username"))
+
+
+class EmailSettingsTests(TestCase):
+    def load(self, **env):
+        import importlib
+        import os
+
+        import Watchman.settings as watchman_settings
+
+        keys = ("EMAIL_PORT", "EMAIL_USE_SSL", "EMAIL_USE_TLS")
+        old = {k: os.environ.get(k) for k in keys}
+        try:
+            for k in keys:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            loaded = importlib.reload(watchman_settings)
+            return (loaded.EMAIL_USE_SSL, loaded.EMAIL_USE_TLS)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            importlib.reload(watchman_settings)
+
+    def test_port_picks_ssl_or_tls(self):
+        self.assertEqual(self.load(EMAIL_PORT="465"), (True, False))
+        self.assertEqual(self.load(EMAIL_PORT="587"), (False, True))
+
+    def test_explicit_tls_turns_off_the_port_default(self):
+        self.assertEqual(self.load(EMAIL_USE_TLS="true"), (False, True))
+
+    def test_both_is_refused(self):
+        from django.core.exceptions import ImproperlyConfigured
+
+        with self.assertRaises(ImproperlyConfigured):
+            self.load(EMAIL_USE_TLS="true", EMAIL_USE_SSL="true")
