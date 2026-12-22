@@ -142,7 +142,7 @@ Without `EMAIL_HOST` configured, the code is printed in the terminal running the
 
 Deactivate accounts at http://localhost:8000/admin/accounts/customuser/. Admins can also add users there, at any address; the user then signs in with their emailed code like everyone else. Set `OPEN_REGISTRATION='false'` to make the admin the only way in.
 
-If outgoing email is down, print a code on the host instead:
+If outgoing email is down, or wrong guesses have locked an address out, print a code on the host instead. It is 12 digits rather than 6, and works on the code form whatever limits the address has hit:
 
 ```bash
 python manage.py login_code you@example.com

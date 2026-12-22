@@ -578,6 +578,102 @@ class SearchRunTests(TestCase):
         )
 
 
+class ReactivationTests(TestCase):
+    """A client or search that was switched off reads what it missed."""
+
+    def setUp(self):
+        no_lookups(self)
+        _, self.member = register("jo@examplecorp.com", approve=True)
+        # Another client keeps the incremental runs going meanwhile
+        register("al@othercorp.com", approve=True)
+        run_searches()
+        self.client_ = self.member.client
+        self.search = Search.objects.get(client=self.client_)
+
+    def found(self):
+        return list(Match.objects.filter(client=self.client_).values_list("domain", flat=True))
+
+    def arrives_and_is_processed(self, name):
+        NewDomain.objects.create(domain=name, tld="com")
+        run_searches()
+        self.assertTrue(NewDomain.objects.get(domain=name).is_processed)
+        self.assertEqual(self.found(), [])
+
+    def test_client_approved_again_after_being_stopped(self):
+        Client.objects.filter(pk=self.client_.pk).update(is_active=False)
+        self.arrives_and_is_processed("examplecorp-login.com")
+        self.client_.refresh_from_db()
+        onboarding.approve_client(self.client_)
+        run_searches()
+        self.assertEqual(self.found(), ["examplecorp-login.com"])
+
+    def test_client_ticked_active_again_in_the_admin(self):
+        admin = User.objects.create_superuser("root@watchman.example")
+        self.client.force_login(admin)
+        url = f"/admin/Watchman/client/{self.client_.pk}/change/"
+        data = {"name": self.client_.name, "domain": self.client_.domain, "max_seats": 5,
+                "is_verified": "on", "created_0": "2026-12-01", "created_1": "00:00:00"}
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.client_.refresh_from_db()
+        self.assertFalse(self.client_.is_active)
+        self.arrives_and_is_processed("examplecorp-login.com")
+        self.assertEqual(self.client.post(url, {**data, "is_active": "on"}).status_code, 302)
+        run_searches()
+        self.assertEqual(self.found(), ["examplecorp-login.com"])
+
+    def test_approving_an_active_client_again_does_not_start_over(self):
+        onboarding.approve_client(self.client_)
+        self.search.refresh_from_db()
+        self.assertIsNotNone(self.search.backfilled_at)
+
+    def test_search_switched_back_on_in_the_admin(self):
+        admin = User.objects.create_superuser("root@watchman.example")
+        self.client.force_login(admin)
+        Search.objects.filter(pk=self.search.pk).update(is_active=False)
+        self.arrives_and_is_processed("examplecorp-login.com")
+        response = self.client.get(f"/admin/Watchman/search/{self.search.pk}/change/")
+        form = response.context["adminform"].form
+        data = {k: v for k, v in form.initial.items() if v not in (None, False)}
+        for name, field in form.fields.items():
+            if hasattr(field.widget, "widgets"):  # split date and time
+                value = data.pop(name, None)
+                if value:
+                    data[f"{name}_0"] = value.strftime("%Y-%m-%d")
+                    data[f"{name}_1"] = value.strftime("%H:%M:%S")
+        data["is_active"] = "on"
+        response = self.client.post(f"/admin/Watchman/search/{self.search.pk}/change/", data)
+        self.assertEqual(response.status_code, 302, getattr(response, "context", None) and response.context["adminform"].form.errors)
+        run_searches()
+        self.assertEqual(self.found(), ["examplecorp-login.com"])
+
+
+class HitsApiTests(TestCase):
+    def setUp(self):
+        no_lookups(self)
+        self.user, self.member = register("jo@examplecorp.com", approve=True)
+        NewDomain.objects.create(domain="examplecorp-login.com", tld="com")
+        run_searches()
+
+    def test_member_cannot_spend_virustotal_lookups(self):
+        self.client.force_login(self.user)
+        with mock.patch("Watchman.views.VT") as vt:
+            response = self.client.get("/api/hits/?enrich=1")
+        hit = response.json()["hits"][0]
+        self.assertEqual(hit["domain"], "examplecorp-login.com")
+        vt.return_value.lookup_domain.assert_not_called()
+        self.assertNotIn("enrichments", hit)
+        self.assertNotIn("edit_link", hit)
+
+    def test_staff_can_enrich(self):
+        self.client.force_login(User.objects.create_superuser("root@watchman.example"))
+        with mock.patch("Watchman.views.VT") as vt:
+            vt.return_value.lookup_domain.return_value = {"ok": True}
+            response = self.client.get("/api/hits/?enrich=1")
+        hit = response.json()["hits"][0]
+        self.assertEqual(hit["enrichments"], {"virustotal": {"ok": True}})
+        self.assertIn("/admin/Watchman/match/", hit["edit_link"])
+
+
 class DigestTests(TestCase):
     def setUp(self):
         self.user, self.member = register("jo@acme.com", approve=True)
@@ -667,7 +763,7 @@ class LoginCodeCommandTests(TestCase):
         self.assertContains(response, "couldn&#x27;t send the email")
         out = StringIO()
         call_command("login_code", "jo@acme.com", stdout=out)
-        code = out.getvalue().split(": ")[1][:6]
+        code = out.getvalue().split(": ")[1][:12]
         response = self.client.post(reverse("accounts:verify"), {"code": code})
         self.assertEqual(response.status_code, 302)
         self.assertIn("_auth_user_id", self.client.session)
@@ -675,7 +771,7 @@ class LoginCodeCommandTests(TestCase):
     def test_prints_a_working_code(self):
         out = StringIO()
         call_command("login_code", "root@watchman.example", stdout=out)
-        code = out.getvalue().split(": ")[1][:6]
+        code = out.getvalue().split(": ")[1][:12]
         self.assertTrue(LoginCode.verify("root@watchman.example", code))
         self.assertEqual(len(mail.outbox), 0)
 

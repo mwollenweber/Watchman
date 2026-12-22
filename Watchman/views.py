@@ -163,7 +163,8 @@ def public_hits(request):
 @login_required()
 def hits(request):
     event_id = request.GET.get("id", None)
-    enrich = request.GET.get("enrich", False)
+    # One VirusTotal lookup per match, on the site's key: staff only
+    enrich = request.GET.get("enrich", False) and request.user.is_staff
     if request.user.is_superuser:
         if event_id:
             hit_list = Match.objects.filter(id=event_id)
@@ -196,8 +197,9 @@ def hits(request):
             "has_website": hit.has_website,
             "has_alerted": hit.has_alerted,
             "search_method": hit.search.method,
-            "edit_link": f"{BASE_URL}/admin/Watchman/match/{hit.id}/",
         }
+        if request.user.is_staff:
+            ret["edit_link"] = f"{BASE_URL}/admin/Watchman/match/{hit.id}/"
         if enrich:
             vt_data = VT().lookup_domain(hit.domain)
             ret["enrichments"] = {

@@ -69,6 +69,10 @@ class ClientAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
         if obj.is_active:
+            if change and "is_active" in form.changed_data:
+                # Switched back on: its searches missed the names that
+                # arrived meanwhile
+                onboarding.restart_searches(obj)
             onboarding.approve_client(obj, approved_by=request.user)
 
     @admin.action(description="Approve selected clients")
@@ -114,9 +118,12 @@ class SearchAdmin(admin.ModelAdmin):
     actions = ["rerun"]
 
     def save_model(self, request, obj, form, change):
-        # A search that now looks for something else has to read the names
-        # already collected again
-        if change and {"criteria", "method", "tolerance", "database"} & set(form.changed_data):
+        # A search that now looks for something else, or that was switched
+        # off while names arrived, has to read the names already collected
+        # again
+        if change and {
+            "criteria", "method", "tolerance", "database", "is_active", "is_approved"
+        } & set(form.changed_data):
             obj.backfilled_at = None
         super().save_model(request, obj, form, change)
 

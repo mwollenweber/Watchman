@@ -121,6 +121,10 @@ def approve_client(client, approved_by=None, notify=True):
     hand is only switched on; its searches and alerts are the admin's to add.
     """
     newly_approved = client.approved_at is None
+    # As the database has it: the admin form has saved is_active by the time
+    # it calls this, and restarts the searches itself
+    if not Client.objects.filter(pk=client.pk, is_active=True).exists():
+        restart_searches(client)
     client.is_active = True
     if newly_approved:
         client.approved_at = timezone.now()
@@ -152,6 +156,16 @@ def approve_client(client, approved_by=None, notify=True):
             {"client": client},
         )
     return client
+
+
+def restart_searches(client):
+    """Make the client's searches read every collected name again.
+
+    For a client that is being switched on. While it was off, new names were
+    marked processed without its searches seeing them, and an incremental
+    run never goes back to those.
+    """
+    return Search.objects.filter(client=client).update(backfilled_at=None)
 
 
 def seats_left(client):
