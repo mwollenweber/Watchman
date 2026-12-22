@@ -22,7 +22,7 @@ def code_from_email(message):
 @override_settings(LOGIN_CODE_RESEND_SECONDS=0)
 class LoginCodeModelTests(TestCase):
     def test_issue_returns_six_digit_code_and_stores_only_hash(self):
-        login_code, code = LoginCode.issue("Someone@Example.com")
+        login_code, code = LoginCode.issue("Someone@Example.com", ip="203.0.113.9")
         self.assertRegex(code, r"^\d{6}$")
         self.assertEqual(login_code.email, "someone@example.com")
         self.assertNotIn(code, login_code.code_hash)
@@ -110,6 +110,47 @@ class LoginCodeModelTests(TestCase):
         session_code.refresh_from_db()
         self.assertFalse(session_code.is_usable)
 
+    def test_code_issued_on_the_host_is_long(self):
+        _, host_code = LoginCode.issue("a@example.com")
+        self.assertRegex(host_code, r"^\d{12}$")
+
+    @override_settings(LOGIN_CODE_MAX_FAILURES_PER_HOUR=5)
+    def test_code_issued_on_the_host_works_for_a_locked_out_address(self):
+        # Someone has used up the address's wrong guesses...
+        theirs, code = LoginCode.issue("a@example.com", ip="198.51.100.7")
+        wrong = "000000" if code != "000000" else "111111"
+        for _ in range(5):
+            with self.assertRaises(LoginCodeError):
+                LoginCode.verify("a@example.com", wrong, code_id=theirs.pk)
+        mine, my_code = LoginCode.issue("a@example.com", ip="203.0.113.9")
+        with self.assertRaisesRegex(LoginCodeError, "this address"):
+            LoginCode.verify("a@example.com", my_code, code_id=mine.pk)
+        # ...and the owner still gets in with a code from the host
+        _, host_code = LoginCode.issue("a@example.com")
+        self.assertTrue(LoginCode.verify("a@example.com", host_code, code_id=mine.pk))
+        with self.assertRaises(LoginCodeError):
+            LoginCode.verify("a@example.com", host_code, code_id=mine.pk)
+
+    def test_wrong_guesses_at_a_host_code_still_count(self):
+        mine, _ = LoginCode.issue("a@example.com", ip="203.0.113.9")
+        LoginCode.issue("a@example.com")
+        with self.assertRaisesRegex(LoginCodeError, "not correct"):
+            LoginCode.verify("a@example.com", "0" * 12, code_id=mine.pk)
+        mine.refresh_from_db()
+        self.assertEqual(mine.attempts, 1)
+        self.assertEqual(LoginCode.recent_failures("a@example.com"), 1)
+
+    @override_settings(LOGIN_CODE_MAX_PER_HOUR_PER_ADDRESS=3)
+    def test_hourly_limit_per_address_across_networks(self):
+        for n in range(1, 4):
+            LoginCode.issue("a@example.com", ip=f"198.51.100.{n}")
+        with self.assertRaisesRegex(LoginCodeError, "Too many codes"):
+            LoginCode.issue("a@example.com", ip="198.51.100.9")
+        # Another address isn't affected, and the host can still issue one
+        LoginCode.issue("b@example.com", ip="198.51.100.9")
+        _, host_code = LoginCode.issue("a@example.com")
+        self.assertTrue(LoginCode.verify("a@example.com", host_code))
+
     def test_codes_are_per_address(self):
         _, code = LoginCode.issue("a@example.com")
         LoginCode.issue("b@example.com")
@@ -133,13 +174,13 @@ class LoginCodeModelTests(TestCase):
     def test_attempt_limit_holds_for_stale_copies(self):
         # Parallel guesses each load the code before any of them saves. The
         # count has to come from the database, not from those copies.
-        login_code, code = LoginCode.issue("a@example.com")
+        login_code, code = LoginCode.issue("a@example.com", ip="203.0.113.9")
         LoginCode.objects.filter(pk=login_code.pk).update(attempts=5)
         with self.assertRaisesRegex(LoginCodeError, "Too many"):
             LoginCode.verify("a@example.com", code)
 
     def test_code_marked_used_elsewhere_does_not_sign_in(self):
-        login_code, code = LoginCode.issue("a@example.com")
+        login_code, code = LoginCode.issue("a@example.com", ip="203.0.113.9")
         real_refresh = LoginCode.refresh_from_db
 
         def used_by_another_request(self, *args, **kwargs):
@@ -470,3 +511,22 @@ class EmailSettingsTests(TestCase):
 
         with self.assertRaises(ImproperlyConfigured):
             self.load(EMAIL_USE_TLS="true", EMAIL_USE_SSL="true")
+
+
+@override_settings(LOGIN_CODE_RESEND_SECONDS=0)
+class HostCodeFlowTests(TestCase):
+    def test_host_code_signs_in_through_the_form(self):
+        User.objects.create_user("old@example.com")
+        self.client.post(reverse("accounts:login"), {"email": "old@example.com"})
+        _, host_code = LoginCode.issue("old@example.com")
+        response = self.client.get(reverse("accounts:verify"))
+        self.assertContains(response, "6-digit code")
+        response = self.client.post(reverse("accounts:verify"), {"code": host_code})
+        self.assertRedirects(response, "/", fetch_redirect_response=False)
+        self.assertIn("_auth_user_id", self.client.session)
+
+    def test_code_of_another_length_is_refused_by_the_form(self):
+        self.client.post(reverse("accounts:login"), {"email": "old@example.com"})
+        response = self.client.post(reverse("accounts:verify"), {"code": "12345678"})
+        self.assertContains(response, "The code is 6 numbers.")
+        self.assertEqual(LoginCode.objects.get().attempts, 0)

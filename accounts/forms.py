@@ -20,7 +20,8 @@ class CodeForm(forms.Form):
     code = forms.CharField(
         label="Login code",
         min_length=LoginCode.CODE_LENGTH,
-        max_length=LoginCode.CODE_LENGTH,
+        # A code an administrator issued on the host is longer
+        max_length=LoginCode.HOST_CODE_LENGTH,
         widget=forms.TextInput(
             attrs={
                 "autofocus": True,
@@ -36,6 +37,8 @@ class CodeForm(forms.Form):
         code = self.cleaned_data["code"].strip().replace(" ", "")
         if not code.isdigit():
             raise forms.ValidationError("The code is numbers only.")
+        if len(code) not in (LoginCode.CODE_LENGTH, LoginCode.HOST_CODE_LENGTH):
+            raise forms.ValidationError(f"The code is {LoginCode.CODE_LENGTH} numbers.")
         return code
 
 

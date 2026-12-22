@@ -162,7 +162,12 @@ def verify(request):
     return render(
         request,
         "accounts/verify.html",
-        {"form": form, "email": email, "ttl": settings.LOGIN_CODE_TTL_MINUTES},
+        {
+            "form": form,
+            "email": email,
+            "ttl": settings.LOGIN_CODE_TTL_MINUTES,
+            "code_length": LoginCode.CODE_LENGTH,
+        },
     )
 
 
