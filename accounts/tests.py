@@ -426,9 +426,40 @@ class LoginFlowTests(TestCase):
         self.assertIsNone(_ip_address("unknown"))
         self.assertIsNone(_ip_address(""))
         # An entry that isn't an address falls back to the connection's
-        request = mock.Mock(META={"HTTP_X_FORWARDED_FOR": "198.51.100.7, unknown", "REMOTE_ADDR": "10.0.0.2"})
+        request = mock.Mock(
+            spec=["META"],
+            META={"HTTP_X_FORWARDED_FOR": "198.51.100.7, unknown", "REMOTE_ADDR": "10.0.0.2"},
+        )
         with override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
             self.assertEqual(_client_ip(request), "10.0.0.2")
+
+    def test_client_address_behind_two_proxies(self):
+        from .views import _client_ip
+
+        def request(header):
+            return mock.Mock(
+                spec=["META"], META={"HTTP_X_FORWARDED_FOR": header, "REMOTE_ADDR": "10.0.0.2"}
+            )
+
+        chain = "203.0.113.99, 198.51.100.7, 192.0.2.44"  # spoofed, client, CDN node
+        with override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
+            self.assertEqual(_client_ip(request(chain)), "192.0.2.44")
+            with override_settings(TRUSTED_PROXY_COUNT=2):
+                self.assertEqual(_client_ip(request(chain)), "198.51.100.7")
+                # A request that skipped the CDN has a shorter header
+                self.assertEqual(_client_ip(request("198.51.100.7")), "198.51.100.7")
+
+    def test_missing_address_is_warned_about_once(self):
+        from . import views
+
+        with mock.patch.object(views, "_warned_no_address", False):
+            with self.assertLogs("accounts.views", level="WARNING") as logs:
+                for email in ("a@example.com", "b@example.com"):
+                    self.client_class().post(
+                        reverse("accounts:login"), {"email": email}, REMOTE_ADDR=""
+                    )
+        warnings = [line for line in logs.output if "no client address" in line]
+        self.assertEqual(len(warnings), 1)
 
     def test_rate_limit_error_is_shown_on_form(self):
         with override_settings(LOGIN_CODE_RESEND_SECONDS=60):

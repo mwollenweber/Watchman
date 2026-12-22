@@ -207,6 +207,12 @@ if _base_url.scheme and _base_url.netloc:
 # X-Forwarded-Proto header so Django knows the request was HTTPS.
 if _env_bool("USE_X_FORWARDED_PROTO", False):
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# How many proxies of yours a request passes through, for reading the client's
+# address out of X-Forwarded-For (sign-in limits are counted per address).
+# 1 for a load balancer alone, 2 for a CDN in front of one. Too low and
+# everyone behind the outer proxy shares one allowance; too high and a client
+# can choose its own address.
+TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT") or 1)
 
 if not DEBUG and _base_url.scheme == "https":
     SESSION_COOKIE_SECURE = True
