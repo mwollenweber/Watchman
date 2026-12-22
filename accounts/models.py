@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from django.db import models
-from django.db.models import F
+from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
@@ -133,12 +133,18 @@ class LoginCode(models.Model):
     # --- issue / verify ------------------------------------------------------
 
     @classmethod
-    def issue(cls, email, ip=None, deliverable=True):
-        """Create a fresh code for `email`, retiring any outstanding one.
+    def issue(cls, email, ip=None, deliverable=True, replaces=None):
+        """Create a fresh code for `email`.
 
-        Returns (login_code, plain_code). Raises LoginCodeError when the
-        address or the requesting IP has asked for codes too quickly or too
-        often.
+        Returns (login_code, plain_code). Raises LoginCodeError when this
+        address has been asked for too quickly or too often from this
+        network, or the network has asked for too many codes overall.
+
+        A code belongs to the sign-in that asked for it: the views keep its id
+        in the session and verify only against that code. A new request
+        retires only the code it `replaces` (that session's previous one), so
+        someone else asking for codes for an address can't cancel the code its
+        owner is about to type.
 
         With deliverable=False the row is recorded but no code can ever match
         it, and plain_code is None. The views use that for addresses that may
@@ -147,17 +153,18 @@ class LoginCode(models.Model):
         """
         email = normalize_email(email)
         now = timezone.now()
+        hour_ago = now - timedelta(hours=1)
 
-        recent = cls.objects.filter(email=email, created__gt=now - timedelta(hours=1))
+        # Counted per network, so requests from elsewhere can't use up the
+        # owner's allowance. Guessing is capped per address in verify().
+        recent = cls.objects.filter(email=email, created__gt=hour_ago, requested_ip=ip)
         if recent.count() >= settings.LOGIN_CODE_MAX_PER_HOUR:
             raise LoginCodeError(
                 "Too many codes have been requested for that address. "
                 "Please try again in an hour."
             )
         if ip:
-            from_ip = cls.objects.filter(
-                requested_ip=ip, created__gt=now - timedelta(hours=1)
-            ).count()
+            from_ip = cls.objects.filter(requested_ip=ip, created__gt=hour_ago).count()
             if from_ip >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_IP:
                 raise LoginCodeError(
                     "Too many codes have been requested from your network. "
@@ -172,9 +179,10 @@ class LoginCode(models.Model):
                     "before requesting another."
                 )
 
-        cls.objects.filter(email=email, used_at__isnull=True, expires_at__gt=now).update(
-            expires_at=now
-        )
+        if replaces:
+            cls.objects.filter(
+                pk=replaces, email=email, used_at__isnull=True, expires_at__gt=now
+            ).update(expires_at=now)
 
         code = cls.generate_code() if deliverable else None
         login_code = cls.objects.create(
@@ -189,21 +197,44 @@ class LoginCode(models.Model):
         return login_code, code
 
     @classmethod
-    def verify(cls, email, code):
-        """Consume the current code for `email` if `code` matches.
+    def recent_failures(cls, email, now=None):
+        """Wrong guesses at `email`'s codes in the last hour, from anywhere."""
+        now = now or timezone.now()
+        totals = cls.objects.filter(
+            email=normalize_email(email), created__gt=now - timedelta(hours=1)
+        ).aggregate(guesses=Sum("attempts"), used=Count("pk", filter=Q(used_at__isnull=False)))
+        # A used code's last guess was the right one
+        return (totals["guesses"] or 0) - totals["used"]
+
+    @classmethod
+    def verify(cls, email, code, code_id=None):
+        """Consume the code `code_id` for `email` if `code` matches it.
+
+        Without code_id the newest live code for the address is used. A code
+        issued outside a web request (requested_ip empty, as the login_code
+        command does) is also accepted, so an operator can hand one out when
+        email is down.
 
         Returns True on success. Raises LoginCodeError with a message for
-        the user otherwise. Every wrong guess counts against the code.
+        the user otherwise. Every wrong guess counts against the code, and
+        against an hourly limit for the address that holds however many
+        networks the guesses come from.
         """
         email = normalize_email(email)
         now = timezone.now()
-        login_code = (
-            cls.objects.filter(email=email, used_at__isnull=True, expires_at__gt=now)
-            .order_by("-created")
-            .first()
-        )
+        live = cls.objects.filter(email=email, used_at__isnull=True, expires_at__gt=now)
+        if code_id is not None:
+            login_code = live.filter(pk=code_id).first()
+        else:
+            login_code = live.order_by("-created").first()
         if login_code is None:
             raise LoginCodeError("That code has expired. Please request a new one.")
+
+        if cls.recent_failures(email, now) >= settings.LOGIN_CODE_MAX_FAILURES_PER_HOUR:
+            raise LoginCodeError(
+                "Too many incorrect codes have been entered for this address. "
+                "Please try again in an hour."
+            )
 
         # Claim the attempt in the database before looking at the guess, so
         # guesses sent in parallel can't all be checked against one count.
@@ -217,7 +248,15 @@ class LoginCode(models.Model):
             raise LoginCodeError("Too many incorrect attempts. Please request a new code.")
         login_code.refresh_from_db(fields=["attempts"])
 
-        if not constant_time_compare(login_code.code_hash, cls.hash_code(email, code)):
+        guess = cls.hash_code(email, code)
+        candidates = [login_code] + list(
+            live.filter(requested_ip__isnull=True).exclude(pk=login_code.pk)
+        )
+        matched = None
+        for candidate in candidates:
+            if constant_time_compare(candidate.code_hash, guess):
+                matched = candidate
+        if matched is None:
             remaining = settings.LOGIN_CODE_MAX_ATTEMPTS - login_code.attempts
             if remaining <= 0:
                 login_code.invalidate()
@@ -230,9 +269,10 @@ class LoginCode(models.Model):
             )
 
         # Only one request can mark the code used, so it signs in once
-        used = cls.objects.filter(pk=login_code.pk, used_at__isnull=True).update(
-            used_at=now
-        )
+        used = cls.objects.filter(pk=matched.pk, used_at__isnull=True).update(used_at=now)
         if not used:
             raise LoginCodeError("That code has expired. Please request a new one.")
+        if matched.pk != login_code.pk:
+            # Signed in with an operator's code: this session's own is done too
+            login_code.invalidate()
         return True

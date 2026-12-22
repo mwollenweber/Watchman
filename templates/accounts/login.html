@@ -7,6 +7,12 @@
             <div class="row justify-content-center">
                 <div class="col-md-5">
                     <h1 class="text-center">Sign in</h1>
+                    {% if signed_in_as %}
+                    <div class="alert alert-warning">
+                        You're signed in as <strong>{{ signed_in_as }}</strong>, which can't open that page.
+                        Sign in with another address, or <a href="/">go to the home page</a>.
+                    </div>
+                    {% endif %}
                     <p class="text-center text-body-secondary">
                         Enter your email address and we'll send you a one-time login code.
                         No password needed. New here? This is also how you register.

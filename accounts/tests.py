@@ -50,12 +50,49 @@ class LoginCodeModelTests(TestCase):
         with self.assertRaises(LoginCodeError):
             LoginCode.verify("a@example.com", code)
 
-    def test_new_code_retires_previous_one(self):
-        _, first = LoginCode.issue("a@example.com")
-        _, second = LoginCode.issue("a@example.com")
+    def test_new_code_retires_the_one_it_replaces(self):
+        old, first = LoginCode.issue("a@example.com", ip="203.0.113.9")
+        new, second = LoginCode.issue("a@example.com", ip="203.0.113.9", replaces=old.pk)
         with self.assertRaises(LoginCodeError):
-            LoginCode.verify("a@example.com", first)
-        self.assertTrue(LoginCode.verify("a@example.com", second))
+            LoginCode.verify("a@example.com", first, code_id=old.pk)
+        with self.assertRaisesRegex(LoginCodeError, "not correct"):
+            LoginCode.verify("a@example.com", first, code_id=new.pk)
+        self.assertTrue(LoginCode.verify("a@example.com", second, code_id=new.pk))
+
+    def test_another_request_leaves_existing_code_alone(self):
+        mine, code = LoginCode.issue("a@example.com", ip="203.0.113.9")
+        LoginCode.issue("a@example.com", ip="198.51.100.7")
+        self.assertTrue(LoginCode.verify("a@example.com", code, code_id=mine.pk))
+
+    def test_hourly_limit_is_per_network(self):
+        with override_settings(LOGIN_CODE_MAX_PER_HOUR=2):
+            for _ in range(2):
+                LoginCode.issue("a@example.com", ip="198.51.100.7")
+            with self.assertRaisesRegex(LoginCodeError, "Too many codes"):
+                LoginCode.issue("a@example.com", ip="198.51.100.7")
+            LoginCode.issue("a@example.com", ip="203.0.113.9")
+
+    @override_settings(LOGIN_CODE_MAX_FAILURES_PER_HOUR=7)
+    def test_wrong_guesses_are_capped_per_address_across_codes(self):
+        login_codes = [
+            LoginCode.issue("a@example.com", ip=f"198.51.100.{n}") for n in range(1, 4)
+        ]
+        for login_code, code in login_codes[:2]:
+            wrong = "000000" if code != "000000" else "111111"
+            for _ in range(4):
+                with self.assertRaises(LoginCodeError):
+                    LoginCode.verify("a@example.com", wrong, code_id=login_code.pk)
+        # 8 wrong guesses so far: even the right code for a fresh one is refused
+        login_code, code = login_codes[2]
+        with self.assertRaisesRegex(LoginCodeError, "this address"):
+            LoginCode.verify("a@example.com", code, code_id=login_code.pk)
+
+    def test_code_issued_on_the_host_works_in_a_web_sign_in(self):
+        session_code, _ = LoginCode.issue("a@example.com", ip="203.0.113.9")
+        _, host_code = LoginCode.issue("a@example.com")
+        self.assertTrue(LoginCode.verify("a@example.com", host_code, code_id=session_code.pk))
+        session_code.refresh_from_db()
+        self.assertFalse(session_code.is_usable)
 
     def test_codes_are_per_address(self):
         _, code = LoginCode.issue("a@example.com")
@@ -229,6 +266,44 @@ class LoginFlowTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "just sent")
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_someone_else_requesting_codes_does_not_cancel_mine(self):
+        self.request_code("victim@example.com")
+        code = code_from_email(mail.outbox[0])
+        attacker = self.client_class()
+        attacker.post(
+            reverse("accounts:login"), {"email": "victim@example.com"}, REMOTE_ADDR="198.51.100.7"
+        )
+        for _ in range(5):
+            attacker.post(reverse("accounts:verify"), {"code": "000000" if code != "000000" else "111111"})
+        response = self.client.post(reverse("accounts:verify"), {"code": code})
+        self.assertRedirects(response, "/", fetch_redirect_response=False)
+        self.assertIn("_auth_user_id", self.client.session)
+        self.assertNotIn("_auth_user_id", attacker.session)
+
+    def test_signed_in_user_without_access_is_not_sent_back_in_a_loop(self):
+        user = User.objects.create_user("plain@example.com")
+        self.client.force_login(user)
+        response = self.client.get("/admin/", follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "plain@example.com")
+        self.assertContains(response, "which can't open that page")
+        self.assertEqual(len(response.redirect_chain), 2)
+
+    def test_signed_in_user_can_sign_in_as_someone_else(self):
+        User.objects.create_user("plain@example.com")
+        admin = User.objects.create_superuser("admin@example.com")
+        self.client.force_login(User.objects.get(email="plain@example.com"))
+        self.request_code("admin@example.com", next="/admin/")
+        code = code_from_email(mail.outbox[0])
+        response = self.client.post(reverse("accounts:verify"), {"code": code})
+        self.assertRedirects(response, "/admin/", fetch_redirect_response=False)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), admin.pk)
+
+    def test_signed_in_user_without_next_goes_home(self):
+        self.client.force_login(User.objects.create_user("plain@example.com"))
+        response = self.client.get(reverse("accounts:login"))
+        self.assertRedirects(response, "/", fetch_redirect_response=False)
 
     def test_logout(self):
         user = User.objects.create_user("old@example.com")
