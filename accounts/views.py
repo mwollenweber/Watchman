@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 SESSION_EMAIL = "login_email"
 SESSION_NEXT = "login_next"
+# The id of the code this sign-in asked for; only that code is checked
+SESSION_CODE = "login_code_id"
 
 
 def _safe_next(request, candidate):
@@ -40,8 +42,10 @@ def _client_ip(request):
     return request.META.get("REMOTE_ADDR")
 
 
-def send_login_code(request, email):
+def send_login_code(request, email, replaces=None):
     """Issue a code for `email` and send it, unless the address may not sign in.
+
+    Returns the LoginCode, whose id the caller keeps in the session.
 
     An address that can't sign in (deactivated, or unknown while registration
     is closed) gets no email, but its request is recorded and rate-limited
@@ -59,10 +63,10 @@ def send_login_code(request, email):
         deliverable = False
 
     login_code, code = LoginCode.issue(
-        email, ip=_client_ip(request), deliverable=deliverable
+        email, ip=_client_ip(request), deliverable=deliverable, replaces=replaces
     )
     if not deliverable:
-        return
+        return login_code
     context = {
         "code": code,
         "ttl": settings.LOGIN_CODE_TTL_MINUTES,
@@ -75,6 +79,7 @@ def send_login_code(request, email):
         recipient_list=[email],
     )
     logger.info("Sent login code %s to %s", login_code.pk, email)
+    return login_code
 
 
 def check_can_register(email):
@@ -111,44 +116,54 @@ def login(request):
     This is also registration: an address with no account gets one when its
     first code is verified.
     """
-    if request.user.is_authenticated:
-        return redirect(_safe_next(request, request.GET.get("next")))
-
     next_url = request.POST.get("next") or request.GET.get("next") or ""
+    # Someone already signed in only lands here with a `next` when that page
+    # turned them away (the admin, say). Sending them back to it would loop,
+    # so they get the form to sign in with another address instead.
+    signed_in_as = request.user.email if request.user.is_authenticated else None
+    if signed_in_as and request.method == "GET" and not next_url:
+        return redirect(settings.LOGIN_REDIRECT_URL)
 
     if request.method == "POST":
         form = EmailForm(request.POST)
         if form.is_valid():
             email = form.cleaned_data["email"]
+            replaces = None
+            if request.session.get(SESSION_EMAIL) == email:
+                replaces = request.session.get(SESSION_CODE)
             try:
                 check_can_register(email)
-                send_login_code(request, email)
+                login_code = send_login_code(request, email, replaces=replaces)
             except (EmailDomainError, LoginCodeError) as exc:
                 form.add_error("email", str(exc))
             else:
                 request.session[SESSION_EMAIL] = email
                 request.session[SESSION_NEXT] = next_url
+                request.session[SESSION_CODE] = login_code.pk
                 return redirect("accounts:verify")
     else:
         form = EmailForm(initial={"email": request.session.get(SESSION_EMAIL, "")})
 
-    return render(request, "accounts/login.html", {"form": form, "next": next_url})
+    return render(
+        request,
+        "accounts/login.html",
+        {"form": form, "next": next_url, "signed_in_as": signed_in_as},
+    )
 
 
 @require_http_methods(["GET", "POST"])
 def verify(request):
     """Step 2: check the code. On success, sign in, creating the account if new."""
     email = request.session.get(SESSION_EMAIL)
-    if not email:
+    code_id = request.session.get(SESSION_CODE)
+    if not email or not code_id:
         return redirect("accounts:login")
-    if request.user.is_authenticated:
-        return redirect(_safe_next(request, request.session.get(SESSION_NEXT)))
 
     if request.method == "POST":
         form = CodeForm(request.POST)
         if form.is_valid():
             try:
-                LoginCode.verify(email, form.cleaned_data["code"])
+                LoginCode.verify(email, form.cleaned_data["code"], code_id=code_id)
             except LoginCodeError as exc:
                 form.add_error("code", str(exc))
             else:
@@ -163,10 +178,13 @@ def verify(request):
                 if not user.is_active:
                     form.add_error(None, "This account has been deactivated.")
                 else:
-                    auth_login(request, user)
-                    provision(user)
+                    # Read these first: signing in as a different user than
+                    # the one signed in now starts a new, empty session
                     next_url = request.session.pop(SESSION_NEXT, "")
                     request.session.pop(SESSION_EMAIL, None)
+                    request.session.pop(SESSION_CODE, None)
+                    auth_login(request, user)
+                    provision(user)
                     return redirect(_safe_next(request, next_url))
     else:
         form = CodeForm()
@@ -185,10 +203,13 @@ def resend(request):
     if not email:
         return redirect("accounts:login")
     try:
-        send_login_code(request, email)
+        login_code = send_login_code(
+            request, email, replaces=request.session.get(SESSION_CODE)
+        )
     except LoginCodeError as exc:
         messages.error(request, str(exc))
     else:
+        request.session[SESSION_CODE] = login_code.pk
         messages.success(request, f"A new code is on its way to {email}.")
     return redirect("accounts:verify")
 

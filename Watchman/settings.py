@@ -125,7 +125,12 @@ OPEN_REGISTRATION = _env_bool("OPEN_REGISTRATION", True)
 LOGIN_CODE_TTL_MINUTES = int(os.getenv("LOGIN_CODE_TTL_MINUTES") or 10)
 LOGIN_CODE_MAX_ATTEMPTS = int(os.getenv("LOGIN_CODE_MAX_ATTEMPTS") or 5)
 LOGIN_CODE_RESEND_SECONDS = int(os.getenv("LOGIN_CODE_RESEND_SECONDS") or 30)
+# Codes one address may be sent in an hour, counted per requesting IP address
+# so requests from elsewhere can't use up its owner's allowance
 LOGIN_CODE_MAX_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR") or 5)
+# Wrong codes entered for one address in an hour, from anywhere. This is what
+# bounds guessing, however many networks the guesses come from.
+LOGIN_CODE_MAX_FAILURES_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_FAILURES_PER_HOUR") or 25)
 # Codes one IP address may request in an hour, across all email addresses
 LOGIN_CODE_MAX_PER_HOUR_PER_IP = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR_PER_IP") or 20)
 
