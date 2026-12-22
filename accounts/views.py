@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 
 from django.conf import settings
@@ -31,14 +32,48 @@ def _safe_next(request, candidate):
     return settings.LOGIN_REDIRECT_URL
 
 
+# Stands in for the client's address when the request carries none. A code
+# with no address at all is one issued on the host, which skips the limits
+# and works in any session, so a web request must never be recorded that way.
+UNKNOWN_IP = "0.0.0.0"
+
+
+def _ip_address(value):
+    """`value` as an IP address, or None if it isn't one. Takes the forms a
+    proxy may send: 203.0.113.5:4711, [2001:db8::1]:4711."""
+    value = (value or "").strip()
+    if value.startswith("["):
+        value = value[1:].split("]", 1)[0]
+    elif value.count(":") == 1:
+        value = value.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return None
+
+
 def _client_ip(request):
+    """The address the limits on codes are counted against. Always an IP
+    address, never empty."""
     # X-Forwarded-For is only believed behind a proxy (USE_X_FORWARDED_PROTO),
     # and then only its last entry, which the proxy added. Anything before
     # that was sent by the client.
     forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
     if forwarded and getattr(settings, "SECURE_PROXY_SSL_HEADER", None):
-        return forwarded.split(",")[-1].strip()
-    return request.META.get("REMOTE_ADDR")
+        ip = _ip_address(forwarded.split(",")[-1])
+        if ip:
+            return ip
+    ip = _ip_address(request.META.get("REMOTE_ADDR"))
+    if ip:
+        return ip
+    # gunicorn on a unix socket gives no address. Every such request then
+    # shares one allowance, which is strict but safe.
+    logger.warning(
+        "Sign-in request with no client address; counting it as %s. Behind a "
+        "proxy, set USE_X_FORWARDED_PROTO and have the proxy send X-Forwarded-For.",
+        UNKNOWN_IP,
+    )
+    return UNKNOWN_IP
 
 
 def send_login_code(request, email, replaces=None):

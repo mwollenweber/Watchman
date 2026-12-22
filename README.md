@@ -67,7 +67,7 @@ sudo ./install-web.sh --config prod.rc
 
 `install-web.sh` installs Python if needed, builds `./env`, collects static files, runs migrations, and installs `watchman-web.service`, which runs the site under gunicorn as the user who ran sudo and starts on boot. It installs nothing else: no Postgres, no Redis, no daily run. `DBHOST` in the config must point at a database that is up whenever this host is, such as RDS or a database instance shared with the ingest host; the installer warns if it is `localhost`.
 
-The service runs with `DEBUG` off. That requires `DJANGO_SECRET_KEY`, which the installer generates and appends to the config file if it is missing. The host in `BASE_URL` is accepted automatically; add other hostnames to `ALLOWED_HOSTS`. `WEB_BIND` (default `0.0.0.0:8000`) and `WEB_WORKERS` (default 3) control gunicorn. Behind a load balancer that terminates TLS, set `USE_X_FORWARDED_PROTO='true'`.
+The service runs with `DEBUG` off. That requires `DJANGO_SECRET_KEY`, which the installer generates and appends to the config file if it is missing. The host in `BASE_URL` is accepted automatically; add other hostnames to `ALLOWED_HOSTS`. `WEB_BIND` (default `0.0.0.0:8000`) and `WEB_WORKERS` (default 3) control gunicorn. Behind a load balancer that terminates TLS, set `USE_X_FORWARDED_PROTO='true'`. That setting also makes sign-in count its limits against the address in the balancer's `X-Forwarded-For` header. If gunicorn listens on a unix socket and that header isn't trusted or sent, requests carry no client address: sign-in still works, but every request then shares one allowance of login codes (`LOGIN_CODE_MAX_PER_HOUR_PER_IP`) and the log says so.
 
 | Option | Effect |
 | --- | --- |
