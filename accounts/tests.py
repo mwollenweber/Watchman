@@ -374,6 +374,46 @@ class LoginFlowTests(TestCase):
         self.assertIn("only works in that browser", mail.outbox[0].body)
         self.assertNotIn("/accounts/verify/", mail.outbox[0].body)
 
+    def test_request_without_a_client_address_is_not_a_host_code(self):
+        # gunicorn on a unix socket: no REMOTE_ADDR
+        for email in ("a@example.com", "b@example.com"):
+            self.client_class().post(
+                reverse("accounts:login"), {"email": email}, REMOTE_ADDR=""
+            )
+        self.assertEqual(
+            set(LoginCode.objects.values_list("requested_ip", flat=True)), {"0.0.0.0"}
+        )
+        self.assertRegex(mail.outbox[0].body, r"\b\d{6}\b")
+        self.assertNotRegex(mail.outbox[0].body, r"\d{7}")
+        # ...so the limits apply, with every such request counted together
+        with override_settings(LOGIN_CODE_MAX_PER_HOUR_PER_IP=2):
+            response = self.client.post(
+                reverse("accounts:login"), {"email": "c@example.com"}, REMOTE_ADDR=""
+            )
+        self.assertContains(response, "your network")
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_code_without_a_client_address_stays_in_its_session(self):
+        self.client.post(reverse("accounts:login"), {"email": "a@example.com"}, REMOTE_ADDR="")
+        code = code_from_email(mail.outbox[0])
+        other = self.client_class()
+        other.post(reverse("accounts:login"), {"email": "a@example.com"}, REMOTE_ADDR="")
+        other.post(reverse("accounts:verify"), {"code": code})
+        self.assertNotIn("_auth_user_id", other.session)
+
+    def test_forwarded_address_forms(self):
+        from .views import _client_ip, _ip_address
+
+        self.assertEqual(_ip_address("203.0.113.5:4711"), "203.0.113.5")
+        self.assertEqual(_ip_address("[2001:db8::1]:4711"), "2001:db8::1")
+        self.assertEqual(_ip_address(" 2001:db8::1 "), "2001:db8::1")
+        self.assertIsNone(_ip_address("unknown"))
+        self.assertIsNone(_ip_address(""))
+        # An entry that isn't an address falls back to the connection's
+        request = mock.Mock(META={"HTTP_X_FORWARDED_FOR": "198.51.100.7, unknown", "REMOTE_ADDR": "10.0.0.2"})
+        with override_settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
+            self.assertEqual(_client_ip(request), "10.0.0.2")
+
     def test_rate_limit_error_is_shown_on_form(self):
         with override_settings(LOGIN_CODE_RESEND_SECONDS=60):
             self.request_code()
