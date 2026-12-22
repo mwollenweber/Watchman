@@ -151,6 +151,23 @@ class LoginCodeModelTests(TestCase):
         _, host_code = LoginCode.issue("a@example.com")
         self.assertTrue(LoginCode.verify("a@example.com", host_code))
 
+    @override_settings(LOGIN_CODE_MAX_PER_DAY_PER_ADDRESS=3)
+    def test_daily_limit_per_address_across_networks(self):
+        for n in range(1, 4):
+            login_code, _ = LoginCode.issue("a@example.com", ip=f"198.51.100.{n}")
+            LoginCode.objects.filter(pk=login_code.pk).update(
+                created=timezone.now() - timedelta(hours=2 + n)
+            )
+        with self.assertRaisesRegex(LoginCodeError, "tomorrow"):
+            LoginCode.issue("a@example.com", ip="198.51.100.9")
+        # A day later the oldest no longer counts; the host is never held back
+        LoginCode.issue("a@example.com")
+        LoginCode.objects.filter(requested_ip="198.51.100.1").update(
+            created=timezone.now() - timedelta(hours=25)
+        )
+        LoginCode.objects.filter(requested_ip__isnull=True).delete()
+        LoginCode.issue("a@example.com", ip="198.51.100.9")
+
     def test_codes_are_per_address(self):
         _, code = LoginCode.issue("a@example.com")
         LoginCode.issue("b@example.com")
