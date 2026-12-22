@@ -71,12 +71,24 @@ def send_login_code(request, email, replaces=None):
         "ttl": settings.LOGIN_CODE_TTL_MINUTES,
         "base_url": settings.BASE_URL,
     }
-    send_mail(
-        subject=f"Your Watchman login code is {code}",
-        message=render_to_string("accounts/login_code.txt", context),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[email],
-    )
+    try:
+        send_mail(
+            subject=f"Your Watchman login code is {code}",
+            message=render_to_string("accounts/login_code.txt", context),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+        )
+    except Exception:
+        # Still go on to the code form: an operator can hand out a code
+        # with `manage.py login_code` while mail is down
+        logger.error("Could not email login code %s to %s", login_code.pk, email, exc_info=True)
+        messages.error(
+            request,
+            "We couldn't send the email just now. If an administrator gave you a "
+            "code, enter it below; otherwise try again in a few minutes.",
+        )
+        login_code.email_failed = True
+        return login_code
     logger.info("Sent login code %s to %s", login_code.pk, email)
     return login_code
 
@@ -185,7 +197,8 @@ def resend(request):
         messages.error(request, str(exc))
     else:
         request.session[SESSION_CODE] = login_code.pk
-        messages.success(request, f"A new code is on its way to {email}.")
+        if not getattr(login_code, "email_failed", False):
+            messages.success(request, f"A new code is on its way to {email}.")
     return redirect("accounts:verify")
 
 

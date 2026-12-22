@@ -197,6 +197,47 @@ class LoginCodeModelTests(TestCase):
         with self.assertRaisesRegex(LoginCodeError, "not correct"):
             LoginCode.verify("a@example.com", "000000")
 
+    def arrives_together(self, **row):
+        # Another request's row saved after this one's first check of the
+        # limits and before its own row: what requests arriving together do
+        def other_request(now=None):
+            LoginCode.objects.create(
+                code_hash="x", expires_at=timezone.now() + timedelta(minutes=10), **row
+            )
+            return 0
+
+        return mock.patch.object(LoginCode, "prune", side_effect=other_request)
+
+    @override_settings(LOGIN_CODE_MAX_PER_HOUR=1)
+    def test_hourly_limit_holds_for_requests_arriving_together(self):
+        with self.arrives_together(email="a@example.com", requested_ip="203.0.113.9"):
+            with self.assertRaisesRegex(LoginCodeError, "Too many codes"):
+                LoginCode.issue("a@example.com", ip="203.0.113.9")
+        self.assertEqual(LoginCode.objects.count(), 1)
+
+    @override_settings(LOGIN_CODE_MAX_PER_HOUR_PER_IP=1)
+    def test_ip_limit_holds_for_requests_arriving_together(self):
+        with self.arrives_together(email="b@example.com", requested_ip="203.0.113.9"):
+            with self.assertRaisesRegex(LoginCodeError, "your network"):
+                LoginCode.issue("a@example.com", ip="203.0.113.9")
+        self.assertEqual(LoginCode.objects.count(), 1)
+
+    @override_settings(LOGIN_CODE_RESEND_SECONDS=30)
+    def test_resend_wait_lets_the_first_of_two_requests_through(self):
+        with self.arrives_together(email="a@example.com", requested_ip="203.0.113.9"):
+            with self.assertRaisesRegex(LoginCodeError, "just sent"):
+                LoginCode.issue("a@example.com", ip="203.0.113.9")
+        first = LoginCode.objects.get()
+        # The earlier row isn't held up by the later one
+        LoginCode.check_limits("a@example.com", "203.0.113.9", claimed=first)
+
+    def test_refused_request_leaves_the_previous_code_working(self):
+        old, code = LoginCode.issue("a@example.com", ip="203.0.113.9")
+        with override_settings(LOGIN_CODE_RESEND_SECONDS=30):
+            with self.assertRaises(LoginCodeError):
+                LoginCode.issue("a@example.com", ip="203.0.113.9", replaces=old.pk)
+        self.assertTrue(LoginCode.verify("a@example.com", code, code_id=old.pk))
+
     @override_settings(LOGIN_CODE_MAX_PER_HOUR_PER_IP=2)
     def test_hourly_limit_per_ip(self):
         LoginCode.issue("a@example.com", ip="203.0.113.9")
@@ -315,6 +356,22 @@ class LoginFlowTests(TestCase):
         self.assertEqual(
             LoginCode.objects.get(email="other@example.com").requested_ip, "203.0.113.5"
         )
+
+    def test_failed_send_goes_on_to_the_code_form(self):
+        with mock.patch("accounts.views.send_mail", side_effect=OSError("SMTP down")):
+            response = self.request_code()
+            self.assertRedirects(
+                response, reverse("accounts:verify"), fetch_redirect_response=False
+            )
+            response = self.client.get(reverse("accounts:verify"))
+            self.assertContains(response, "couldn&#x27;t send the email")
+            response = self.client.post(reverse("accounts:resend"), follow=True)
+            self.assertNotContains(response, "on its way")
+
+    def test_email_says_where_the_code_works(self):
+        self.request_code()
+        self.assertIn("only works in that browser", mail.outbox[0].body)
+        self.assertNotIn("/accounts/verify/", mail.outbox[0].body)
 
     def test_rate_limit_error_is_shown_on_form(self):
         with override_settings(LOGIN_CODE_RESEND_SECONDS=60):
@@ -505,6 +562,12 @@ class EmailSettingsTests(TestCase):
 
     def test_explicit_tls_turns_off_the_port_default(self):
         self.assertEqual(self.load(EMAIL_USE_TLS="true"), (False, True))
+
+    def test_turning_one_off_leaves_the_others_port_default(self):
+        self.assertEqual(self.load(EMAIL_PORT="587", EMAIL_USE_SSL="false"), (False, True))
+        self.assertEqual(self.load(EMAIL_PORT="465", EMAIL_USE_TLS="false"), (True, False))
+        self.assertEqual(self.load(EMAIL_PORT="465", EMAIL_USE_SSL="false"), (False, False))
+        self.assertEqual(self.load(EMAIL_PORT="25", EMAIL_USE_TLS="true"), (False, True))
 
     def test_both_is_refused(self):
         from django.core.exceptions import ImproperlyConfigured
