@@ -166,12 +166,7 @@ class LoginCode(models.Model):
         email = normalize_email(email)
         now = timezone.now()
         cls.check_limits(email, ip, now)
-
         cls.prune(now)
-        if replaces:
-            cls.objects.filter(
-                pk=replaces, email=email, used_at__isnull=True, expires_at__gt=now
-            ).update(expires_at=now)
 
         code = None
         if deliverable:
@@ -185,11 +180,19 @@ class LoginCode(models.Model):
             expires_at=now + timedelta(minutes=settings.LOGIN_CODE_TTL_MINUTES),
             requested_ip=ip,
         )
+        # Requests that arrive together all pass the check above, each before
+        # the others' rows exist. Checked again now that this one's row is
+        # saved, they see each other, so the limits hold.
+        try:
+            cls.check_limits(email, ip, now, claimed=login_code)
+        except LoginCodeError:
+            login_code.delete()
+            raise
+        if replaces:
+            cls.objects.filter(
+                pk=replaces, email=email, used_at__isnull=True, expires_at__gt=now
+            ).update(expires_at=now)
         return login_code, code
-
-    # Rows are deleted this long after they were made. The longest look back
-    # is the daily limit on wrong guesses.
-    KEEP_FOR = timedelta(days=2)
 
     @classmethod
     def record_refused(cls, email, ip=None):
@@ -206,17 +209,25 @@ class LoginCode(models.Model):
         )
 
     @classmethod
-    def check_limits(cls, email, ip=None, now=None):
+    def check_limits(cls, email, ip=None, now=None, claimed=None):
         """Raise LoginCodeError if a code for `email` may not be requested
-        from `ip` now. issue() calls this; views call it first when they do
-        slow checks of their own before issuing."""
+        from `ip` now.
+
+        issue() calls this before making a code, and again with the new row
+        as `claimed`: the row itself isn't counted then, and only rows made
+        before it hold it to the resend wait, so of two requests arriving
+        together the first still gets its code.
+        """
         email = normalize_email(email)
         now = now or timezone.now()
         hour_ago = now - timedelta(hours=1)
+        rows = cls.objects.filter(created__gt=hour_ago)
+        if claimed is not None:
+            rows = rows.exclude(pk=claimed.pk)
 
         # Counted per network, so requests from elsewhere can't use up the
         # owner's allowance. Guessing is capped per address in verify().
-        recent = cls.objects.filter(email=email, created__gt=hour_ago, requested_ip=ip)
+        recent = rows.filter(email=email, requested_ip=ip)
         if recent.count() >= settings.LOGIN_CODE_MAX_PER_HOUR:
             raise LoginCodeError(
                 "Too many codes have been requested for that address. "
@@ -226,18 +237,20 @@ class LoginCode(models.Model):
             # From every network together, so a pool of addresses can't be
             # used to flood one mailbox. Higher than the per-network limit,
             # so it takes several networks to use up.
-            everywhere = cls.objects.filter(email=email, created__gt=hour_ago).count()
+            everywhere = rows.filter(email=email).count()
             if everywhere >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_ADDRESS:
                 raise LoginCodeError(
                     "Too many codes have been requested for that address. "
                     "Please try again in an hour."
                 )
-            from_ip = cls.objects.filter(requested_ip=ip, created__gt=hour_ago).count()
+            from_ip = rows.filter(requested_ip=ip).count()
             if from_ip >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_IP:
                 raise LoginCodeError(
                     "Too many codes have been requested from your network. "
                     "Please try again in an hour."
                 )
+        if claimed is not None:
+            recent = recent.filter(pk__lt=claimed.pk)
         # Refused requests (expired the moment they were made) count above,
         # but aren't a code that was "just sent"
         latest = recent.filter(expires_at__gt=F("created")).first()
@@ -248,6 +261,10 @@ class LoginCode(models.Model):
                     f"A code was just sent. Please wait {int(wait) + 1} seconds "
                     "before requesting another."
                 )
+
+    # Rows are deleted this long after they were made. The longest look back
+    # is the daily limit on wrong guesses.
+    KEEP_FOR = timedelta(days=2)
 
     @classmethod
     def prune(cls, now=None):
@@ -353,7 +370,6 @@ class LoginCode(models.Model):
         if not used:
             raise LoginCodeError("That code has expired. Please request a new one.")
         return True
-
 
 class EmailDomainRule(models.Model):
     """An override of the free-email-provider list (accounts/data/free_email_domains.txt).

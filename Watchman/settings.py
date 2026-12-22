@@ -162,14 +162,15 @@ EMAIL_HOST = os.getenv("EMAIL_HOST") or ""
 EMAIL_PORT = int(os.getenv("EMAIL_PORT") or 465)
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER") or ""
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD") or ""
-# The port picks SSL (465) or STARTTLS (587) unless one is set explicitly;
-# setting one turns the other's port default off, since they can't both be on.
-if os.getenv("EMAIL_USE_SSL") or os.getenv("EMAIL_USE_TLS"):
-    EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", False)
-    EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", False)
-else:
-    EMAIL_USE_SSL = EMAIL_PORT == 465
-    EMAIL_USE_TLS = EMAIL_PORT == 587
+# The port picks SSL (465) or STARTTLS (587) unless one is set explicitly.
+# Turning one on turns the other's port default off, since they can't both
+# be on; turning one off leaves the other's default alone.
+EMAIL_USE_SSL = _env_bool("EMAIL_USE_SSL", EMAIL_PORT == 465)
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", EMAIL_PORT == 587)
+if EMAIL_USE_SSL and os.getenv("EMAIL_USE_SSL") and not os.getenv("EMAIL_USE_TLS"):
+    EMAIL_USE_TLS = False
+if EMAIL_USE_TLS and os.getenv("EMAIL_USE_TLS") and not os.getenv("EMAIL_USE_SSL"):
+    EMAIL_USE_SSL = False
 if EMAIL_USE_SSL and EMAIL_USE_TLS:
     raise ImproperlyConfigured("Set EMAIL_USE_SSL or EMAIL_USE_TLS, not both")
 EMAIL_TIMEOUT = 20
