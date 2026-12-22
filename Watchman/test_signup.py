@@ -78,6 +78,11 @@ class EmailDomainTests(TestCase):
         self.assertTrue(is_free_email_domain("mail.bigisp.example"))
         self.assertEqual(business_domain("jo@gmail.com"), "gmail.com")
 
+    def test_blocked_provider_is_still_called_a_provider(self):
+        EmailDomainRule.objects.create(domain="gmail.com", action="block")
+        with self.assertRaisesRegex(EmailDomainError, "personal email provider"):
+            business_domain("jo@gmail.com")
+
     def test_more_specific_rule_wins(self):
         EmailDomainRule.objects.create(domain="uni.example", action="block")
         EmailDomainRule.objects.create(domain="staff.uni.example", action="allow")
@@ -417,7 +422,56 @@ class DashboardTests(TestCase):
         self.client.post(reverse("team_action", args=[self.member.id]), {"action": "remove"})
         self.assertTrue(ClientUser.objects.filter(pk=self.member.pk).exists())
         self.client.post(reverse("team_action", args=[sam.id]), {"action": "remove"})
-        self.assertFalse(ClientUser.objects.filter(pk=sam.pk).exists())
+        sam.refresh_from_db()
+        self.assertFalse(sam.is_approved)
+        self.assertTrue(sam.is_declined)
+
+    def test_declined_request_stays_declined(self):
+        sam_user, sam = register("sam@acme.com")
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "remove"})
+        mail.outbox.clear()
+        theirs = self.client_class()
+        theirs.force_login(sam_user)
+        for _ in range(2):
+            response = theirs.get(reverse("dashboard"))
+            self.assertContains(response, "Your request wasn't approved")
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(ClientUser.objects.filter(user=sam_user).count(), 1)
+        # Not counted as waiting, but the admin can change their mind
+        self.assertNotContains(self.client.get(reverse("dashboard")), "asked to join")
+        response = self.client.get(reverse("team"))
+        self.assertContains(response, "Declined or removed")
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "approve"})
+        sam.refresh_from_db()
+        self.assertTrue(sam.is_approved)
+        self.assertIsNone(sam.declined_at)
+        self.assertContains(theirs.get(reverse("dashboard")), "acme-login.net")
+
+    def test_removed_member_loses_access(self):
+        sam_user, sam = register("sam@acme.com")
+        onboarding.approve_member(sam)
+        theirs = self.client_class()
+        theirs.force_login(sam_user)
+        self.assertContains(theirs.get(reverse("dashboard")), "acme-login.net")
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "remove"})
+        self.assertNotContains(theirs.get(reverse("dashboard")), "acme-login.net")
+        self.assertEqual(theirs.get("/api/hits/").status_code, 403)
+        self.assertEqual(theirs.get(reverse("team")).status_code, 302)
+
+    def test_removed_admin_comes_back_as_a_plain_member(self):
+        sam_user, sam = register("sam@acme.com")
+        onboarding.approve_member(sam)
+        User.objects.filter(pk=sam_user.pk).update(user_type="clientAdmin")
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "remove"})
+        sam_user.refresh_from_db()
+        self.assertEqual(sam_user.user_type, "client")
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "approve"})
+        self.assertFalse(ClientUser.objects.get(pk=sam.pk).is_admin)
+
+    def test_deleted_membership_takes_admin_rights_with_it(self):
+        self.member.delete()
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.user_type, "client")
 
     def test_cannot_manage_another_clients_member(self):
         other = ClientUser.objects.get(user__email="al@globex.com")
@@ -651,15 +705,24 @@ class RejectionTests(TestCase):
         mail.outbox.clear()
         for _ in range(2):
             response = self.client.get(reverse("dashboard"))
-            self.assertContains(response, "No company on this account")
+            self.assertContains(response, "aren't being accepted")
+            self.assertNotContains(response, "No company on this account")
         self.assertFalse(Client.objects.filter(domain="pestco.com").exists())
         self.assertEqual(len(mail.outbox), 0)
         rule = EmailDomainRule.objects.get(domain="pestco.com")
         self.assertEqual(rule.action, EmailDomainRule.BLOCK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.user_type, "client")
         self.assertIn("root@watchman.example", rule.note)
         # Nobody new from the domain can register either
-        with self.assertRaises(EmailDomainError):
+        with self.assertRaisesRegex(EmailDomainError, "aren't being accepted"):
             business_domain("sam@mail.pestco.com")
+        with override_settings(SIGNUP_CHECK_MX=False):
+            response = self.client_class().post(
+                reverse("accounts:login"), {"email": "sam@pestco.com"}
+            )
+        self.assertContains(response, "Sign-ups from pestco.com aren&#x27;t being accepted.")
+        self.assertNotContains(response, "personal email provider")
 
     def test_removing_the_rule_lets_the_domain_back_in(self):
         onboarding.reject_client(self.member.client)
@@ -902,7 +965,8 @@ class MigrationTests(TransactionTestCase):
         staff = OldUser.objects.create(email="s@b.example", password="x", is_staff=True)
         apps.get_model("Watchman", "ClientUser").objects.create(user=staff, client=idle)
 
-        after = [("Watchman", "0043_self_serve_signup")]
+        # 0043 is the one under test; the models used below need the rest too
+        after = [("Watchman", "0044_clientuser_declined_at")]
         executor = MigrationExecutor(connection)
         executor.migrate(after)
 

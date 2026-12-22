@@ -3,6 +3,8 @@ from django.forms.models import model_to_dict
 from accounts.models import CustomUser
 from django.utils import timezone
 from django.db import models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 
 
 def one_year_ago():
@@ -54,6 +56,10 @@ class ClientUser(models.Model):
     approved_by = models.ForeignKey(
         CustomUser, on_delete=models.SET_NULL, blank=True, null=True, related_name="+"
     )
+    # Set when the client's admin turned the request down, or removed the
+    # member. The row is kept so that the user isn't set up again, and the
+    # admins emailed again, the next time they visit. Approving clears it.
+    declined_at = models.DateTimeField(blank=True, null=True)
     # Gets the email digest of new matches
     email_alerts = models.BooleanField(default=True)
     created = models.DateTimeField(default=timezone.now, blank=True)
@@ -62,8 +68,28 @@ class ClientUser(models.Model):
     def is_admin(self):
         return self.is_approved and self.user.user_type == "clientAdmin"
 
+    @property
+    def is_declined(self):
+        return not self.is_approved and self.declined_at is not None
+
     def __str__(self):
         return f"{self.user.email}"
+
+
+def drop_client_admin(user_id):
+    # "clientAdmin" is kept on the user, but it means admin of the client
+    # they belong to. It goes when the membership does, so someone let back
+    # in later, or joining another team, starts as a plain member.
+    CustomUser.objects.filter(pk=user_id, user_type="clientAdmin").update(
+        user_type="client"
+    )
+
+
+@receiver(post_delete, sender=ClientUser)
+def membership_deleted(sender, instance, **kwargs):
+    # Covers every way a membership goes: the admin, a deleted or
+    # turned-down client, a script
+    drop_client_admin(instance.user_id)
 
 
 class OwnedDomain(models.Model):

@@ -26,7 +26,7 @@ from django.utils import timezone
 from accounts.email_domains import EmailDomainError, business_domain
 from accounts.models import EmailDomainRule
 from Watchman.brand import brand_label
-from Watchman.models import AlertConfig, Client, ClientUser, Search
+from Watchman.models import AlertConfig, Client, ClientUser, Search, drop_client_admin
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +216,8 @@ def approve_member(membership, approved_by=None):
             raise SeatLimitError(f"{client} already has its {client.max_seats} users.")
         membership.is_approved = True
         membership.approved_by = approved_by
-        membership.save(update_fields=["is_approved", "approved_by"])
+        membership.declined_at = None
+        membership.save(update_fields=["is_approved", "approved_by", "declined_at"])
     membership.client = client
     if not _client_admins(client).exists():
         # The first user of a client that was set up by hand runs it
@@ -232,6 +233,27 @@ def approve_member(membership, approved_by=None):
         {"client": membership.client},
     )
     return membership
+
+
+def decline_member(membership):
+    """Turn down a coworker's request, or remove a member.
+
+    The membership is kept, marked declined: deleting it would have the
+    user's next visit set it up again and email the admins again. They see
+    that they were turned down, and an admin can still approve them later.
+    Any admin rights they had go with it.
+    """
+    membership.is_approved = False
+    membership.declined_at = timezone.now()
+    membership.save(update_fields=["is_approved", "declined_at"])
+    drop_client_admin(membership.user_id)
+    return membership
+
+
+def pending_members(client=None):
+    """Requests to join that are still waiting for an answer."""
+    waiting = ClientUser.objects.filter(is_approved=False, declined_at__isnull=True)
+    return waiting.filter(client=client) if client is not None else waiting
 
 
 def _client_admins(client):

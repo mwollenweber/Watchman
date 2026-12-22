@@ -20,7 +20,12 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods, require_POST
 
-from accounts.email_domains import registrable_domain
+from accounts.email_domains import (
+    DomainBlockedError,
+    EmailDomainError,
+    business_domain,
+    registrable_domain,
+)
 from Watchman import onboarding
 from Watchman.models import (
     AlertConfig,
@@ -129,16 +134,22 @@ def dashboard(request):
             context["pending_clients"] = Client.objects.filter(
                 is_active=False, approved_at__isnull=True
             ).order_by("created")
-            context["pending_members"] = ClientUser.objects.filter(
-                is_approved=False
-            ).count()
+            context["pending_members"] = onboarding.pending_members().count()
             return render(request, "dashboard_staff.html", context)
         context["state"] = "no_client"
+        try:
+            business_domain(request.user.email)
+        except DomainBlockedError:
+            context["state"] = "domain_blocked"
+        except EmailDomainError:
+            pass
         return render(request, "dashboard_waiting.html", context)
 
     client = member.client
     context["client"] = client
-    if not member.is_approved:
+    if member.is_declined:
+        context["state"] = "member_declined"
+    elif not member.is_approved:
         context["state"] = "member_pending"
     elif client.is_pending:
         context["state"] = "client_pending"
@@ -168,9 +179,7 @@ def dashboard(request):
                 client=client, is_active=True, backfilled_at__isnull=True
             ).exists(),
             "owned_domains": OwnedDomain.objects.filter(client=client).order_by("domain"),
-            "pending_members": ClientUser.objects.filter(
-                client=client, is_approved=False
-            ).count()
+            "pending_members": onboarding.pending_members(client).count()
             if member.is_admin
             else 0,
         }
@@ -268,7 +277,12 @@ def team(request, member):
         "member": member,
         "client": member.client,
         "members": members.filter(is_approved=True).order_by("user__email"),
-        "requests": members.filter(is_approved=False).order_by("created"),
+        "requests": onboarding.pending_members(member.client)
+        .select_related("user")
+        .order_by("created"),
+        "declined": members.filter(is_approved=False, declined_at__isnull=False).order_by(
+            "user__email"
+        ),
         "seats_left": onboarding.seats_left(member.client),
     }
     return render(request, "team.html", context)
@@ -293,9 +307,13 @@ def team_action(request, member, member_id):
         if other.pk == member.pk:
             messages.error(request, "You can't remove yourself.")
         else:
-            email = other.user.email
-            other.delete()
-            messages.success(request, f"{email} removed.")
+            was_member = other.is_approved
+            onboarding.decline_member(other)
+            messages.success(
+                request,
+                f"{other.user.email} {'removed' if was_member else 'declined'}. "
+                "You can still approve them later from this page.",
+            )
     else:
         messages.error(request, "Unknown action.")
     return redirect("team")

@@ -34,6 +34,11 @@ class EmailDomainError(Exception):
     """The address can't be used to register. The message is safe to show the user."""
 
 
+class DomainBlockedError(EmailDomainError):
+    """An admin has blocked the domain (an Email domain rule), and it isn't a
+    mailbox provider: a company whose sign-up was turned down, say."""
+
+
 def registrable_domain(host):
     """The domain someone registered: mail.corp.example.co.uk -> example.co.uk.
 
@@ -66,19 +71,34 @@ def _candidates(host):
     return names
 
 
-def is_free_email_domain(host):
-    """True when `host` (or a parent of it) is a free mailbox provider."""
+FREE_PROVIDER = "free"
+BLOCKED = "blocked"
+
+
+def registration_block(host):
+    """Why addresses at `host` can't register: FREE_PROVIDER for a free
+    mailbox provider, BLOCKED for a domain an admin's rule blocks that isn't
+    one, None if they can."""
     from .models import EmailDomainRule
 
     names = _candidates((host or "").strip().lower())
+    listed = any(name in free_email_domains() for name in names)
     rules = dict(
         EmailDomainRule.objects.filter(domain__in=names).values_list("domain", "action")
     )
     # The most specific rule wins, and any rule beats the file
     for name in names:
         if name in rules:
-            return rules[name] == EmailDomainRule.BLOCK
-    return any(name in free_email_domains() for name in names)
+            if rules[name] != EmailDomainRule.BLOCK:
+                return None
+            return FREE_PROVIDER if listed else BLOCKED
+    return FREE_PROVIDER if listed else None
+
+
+def is_free_email_domain(host):
+    """True when addresses at `host` (or a parent of it) can't register: a
+    free mailbox provider, or a domain blocked by a rule."""
+    return registration_block(host) is not None
 
 
 def accepts_mail(domain):
@@ -123,7 +143,10 @@ def business_domain(email, check_mx=False):
     domain = registrable_domain(host)
     if not domain:
         raise EmailDomainError("That doesn't look like a company email address.")
-    if is_free_email_domain(host):
+    block = registration_block(host)
+    if block == BLOCKED:
+        raise DomainBlockedError(f"Sign-ups from {host} aren't being accepted.")
+    if block:
         raise EmailDomainError(
             f"{host} is a personal email provider. Watchman monitors the domain "
             "of your work email, so please sign up with your work address."

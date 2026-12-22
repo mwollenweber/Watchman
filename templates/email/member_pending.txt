@@ -4,7 +4,7 @@
 
     {{ base_url }}/dashboard/team/
 
-If you don't know them, remove the request there.{% else %}This client has no admin of its own, so the request is yours to approve:
+If you don't know them, decline the request there.{% else %}This client has no admin of its own, so the request is yours to approve:
 
     {{ base_url }}/admin/Watchman/clientuser/
 

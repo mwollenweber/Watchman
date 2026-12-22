@@ -114,8 +114,8 @@ class ClientAdmin(admin.ModelAdmin):
 
 @admin.register(ClientUser)
 class ClientUserAdmin(admin.ModelAdmin):
-    list_display = ["user", "client", "is_approved", "email_alerts", "created"]
-    list_filter = ["is_approved"]
+    list_display = ["user", "client", "is_approved", "declined_at", "email_alerts", "created"]
+    list_filter = ["is_approved", ("declined_at", admin.EmptyFieldListFilter)]
     search_fields = ["user__email", "client__name", "client__domain"]
     readonly_fields = ["created", "approved_by"]
     actions = ["approve"]

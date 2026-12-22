@@ -22,6 +22,19 @@
                 emailed your request to join and needs to approve it before you can see anything.
                 You'll get an email at {{ user.email }} when they do.
             </p>
+            {% elif state == "member_declined" %}
+            <h1 class="h3">Your request wasn't approved</h1>
+            <p>
+                The admin of {{ client.domain|default:client.name }} on Watchman turned down your
+                request to join, or removed you from the team. Ask them if you think that's a
+                mistake; they can still let you in.
+            </p>
+            {% elif state == "domain_blocked" %}
+            <h1 class="h3">Sign-ups from your domain aren't being accepted</h1>
+            <p>
+                Watchman isn't taking sign-ups from the domain of {{ user.email }}.
+                Contact us if you think that's a mistake.
+            </p>
             {% elif state == "client_inactive" %}
             <h1 class="h3">Monitoring is switched off</h1>
             <p>
