@@ -69,9 +69,18 @@ def provision_user(user):
                 )
             created = True
         except IntegrityError:
-            # Someone else at the domain registered at the same moment, or
-            # an existing client already uses the domain as its name
-            client = Client.objects.get(name=domain)
+            # Someone else at the domain registered at the same moment...
+            client = Client.objects.filter(domain__iexact=domain).order_by("id").first()
+            if client is None:
+                # ...or a client watching another domain is named after this one
+                with transaction.atomic():
+                    client = Client.objects.create(
+                        name=_free_client_name(domain),
+                        domain=domain,
+                        is_verified=True,
+                        max_seats=settings.SIGNUP_MAX_SEATS,
+                    )
+                created = True
 
     # Whoever creates a client runs it: they approve the coworkers who
     # follow. Whether the client itself is monitored is still up to the
@@ -94,6 +103,14 @@ def provision_user(user):
         logger.info(f"{user.email} asked to join {client}")
         notify_client_admins(membership)
     return membership
+
+
+def _free_client_name(domain):
+    # Client names are unique; "acme.com (2)" when "acme.com" is taken
+    n = 2
+    while Client.objects.filter(name=f"{domain} ({n})").exists():
+        n += 1
+    return f"{domain} ({n})"
 
 
 def approve_client(client, approved_by=None, notify=True):
@@ -147,16 +164,18 @@ def seats_left(client):
 
 def approve_member(membership, approved_by=None):
     """Let a coworker into their client. Raises SeatLimitError when it's full."""
-    if membership.is_approved:
-        return membership
-    if seats_left(membership.client) == 0:
-        raise SeatLimitError(
-            f"{membership.client} already has its {membership.client.max_seats} users."
-        )
-    membership.is_approved = True
-    membership.approved_by = approved_by
-    membership.save(update_fields=["is_approved", "approved_by"])
-    client = membership.client
+    with transaction.atomic():
+        # Lock the client so approvals running at once count seats one at a time
+        client = Client.objects.select_for_update().get(pk=membership.client_id)
+        membership.refresh_from_db(fields=["is_approved"])
+        if membership.is_approved:
+            return membership
+        if seats_left(client) == 0:
+            raise SeatLimitError(f"{client} already has its {client.max_seats} users.")
+        membership.is_approved = True
+        membership.approved_by = approved_by
+        membership.save(update_fields=["is_approved", "approved_by"])
+    membership.client = client
     if not _client_admins(client).exists():
         # The first user of a client that was set up by hand runs it
         membership.user.user_type = "clientAdmin"

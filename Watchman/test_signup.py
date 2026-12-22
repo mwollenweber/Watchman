@@ -252,6 +252,26 @@ class ApprovalTests(TestCase):
         with self.assertRaises(onboarding.SeatLimitError):
             onboarding.approve_member(kim, approved_by=admin.user)
 
+    def test_seat_limit_holds_for_an_approval_loaded_earlier(self):
+        # The lock itself needs a database that has row locks (Postgres); this
+        # checks the count is taken inside it, not from the loaded copy
+        _, admin = register("jo@acme.com", approve=True)
+        Client.objects.filter(pk=admin.client.pk).update(max_seats=2)
+        _, sam = register("sam@acme.com")
+        _, kim = register("kim@acme.com")
+        stale_kim = ClientUser.objects.select_related("client").get(pk=kim.pk)
+        onboarding.approve_member(sam)
+        with self.assertRaises(onboarding.SeatLimitError):
+            onboarding.approve_member(stale_kim)
+
+    def test_client_named_after_the_domain_but_watching_another_is_left_alone(self):
+        other = Client.objects.create(name="acme.com", domain="acme-corp.com")
+        user, member = register("bob@acme.com")
+        self.assertNotEqual(member.client, other)
+        self.assertEqual((member.client.name, member.client.domain), ("acme.com (2)", "acme.com"))
+        self.assertTrue(member.is_approved)
+        self.assertEqual(user.user_type, "clientAdmin")
+
     def test_client_set_up_by_hand_is_not_handed_to_the_first_arrival(self):
         root = User.objects.create_superuser("root@watchman.example")
         client = Client.objects.create(name="Acme Inc", domain="acme.com", is_active=True)
@@ -346,6 +366,19 @@ class DashboardTests(TestCase):
         self.client.post(reverse("owned_domain_remove", args=[owned.id]))
         self.assertFalse(OwnedDomain.objects.exists())
         self.assertEqual(Match.objects.filter(client=self.org, is_ignored=True).count(), 0)
+
+    def test_removing_a_domain_keeps_matches_another_one_covers(self):
+        shop = Match.objects.create(
+            domain="shop.acme-login.net", client=self.org, search=self.search, is_ignored=True
+        )
+        Match.objects.filter(pk=self.match.pk).update(is_ignored=True)
+        parent = OwnedDomain.objects.create(client=self.org, domain="acme-login.net")
+        OwnedDomain.objects.create(client=self.org, domain="shop.acme-login.net")
+        self.client.post(reverse("owned_domain_remove", args=[parent.id]))
+        self.match.refresh_from_db()
+        shop.refresh_from_db()
+        self.assertFalse(self.match.is_ignored)
+        self.assertTrue(shop.is_ignored)
 
     def test_team_admin_approves_and_removes(self):
         _, sam = register("sam@acme.com")
@@ -625,6 +658,20 @@ class DigestTests(TestCase):
 
 
 class LoginCodeCommandTests(TestCase):
+    def test_signs_in_with_a_printed_code_while_mail_is_down(self):
+        User.objects.create_user("jo@acme.com")
+        with mock.patch("accounts.views.send_mail", side_effect=OSError("SMTP down")):
+            response = self.client.post(
+                reverse("accounts:login"), {"email": "jo@acme.com"}, follow=True
+            )
+        self.assertContains(response, "couldn&#x27;t send the email")
+        out = StringIO()
+        call_command("login_code", "jo@acme.com", stdout=out)
+        code = out.getvalue().split(": ")[1][:6]
+        response = self.client.post(reverse("accounts:verify"), {"code": code})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("_auth_user_id", self.client.session)
+
     def test_prints_a_working_code(self):
         out = StringIO()
         call_command("login_code", "root@watchman.example", stdout=out)
@@ -650,8 +697,11 @@ class MigrationTests(TransactionTestCase):
         apps.get_model("Watchman", "Search").objects.create(
             client=searched, method="substring", criteria="a"
         )
-        user = apps.get_model("accounts", "CustomUser").objects.create(email="u@a.example", password="x")
+        OldUser = apps.get_model("accounts", "CustomUser")
+        user = OldUser.objects.create(email="u@a.example", password="x")
         apps.get_model("Watchman", "ClientUser").objects.create(user=user, client=searched)
+        staff = OldUser.objects.create(email="s@b.example", password="x", is_staff=True)
+        apps.get_model("Watchman", "ClientUser").objects.create(user=staff, client=idle)
 
         after = [("Watchman", "0043_self_serve_signup")]
         executor = MigrationExecutor(connection)
@@ -661,5 +711,8 @@ class MigrationTests(TransactionTestCase):
         self.assertIsNotNone(Client.objects.get(name="Searched").approved_at)
         self.assertFalse(Client.objects.get(name="Idle").is_active)
         self.assertTrue(Client.objects.get(name="Idle").is_pending)
-        self.assertTrue(ClientUser.objects.get().is_approved)
+        self.assertTrue(ClientUser.objects.get(user__email="u@a.example").is_approved)
+        # Each existing team gets an admin, but staff aren't turned into one
+        self.assertEqual(User.objects.get(email="u@a.example").user_type, "clientAdmin")
+        self.assertEqual(User.objects.get(email="s@b.example").user_type, "client")
         self.assertIsNotNone(Search.objects.get().backfilled_at)

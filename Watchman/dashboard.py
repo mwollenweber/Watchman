@@ -236,9 +236,15 @@ def match_action(request, member, match_id):
 @require_POST
 def owned_domain_remove(request, member, owned_id):
     owned = get_object_or_404(OwnedDomain, id=owned_id, client=member.client)
-    Match.objects.filter(_under(owned.domain), client=member.client, is_fp=False).update(
-        is_ignored=False
+    # Reopen what this domain dismissed, but not matches still under another
+    # of the client's domains (a parent or a subdomain of this one)
+    reopen = Match.objects.filter(
+        _under(owned.domain), client=member.client, is_fp=False, is_ignored=True
     )
+    others = OwnedDomain.objects.filter(client=member.client).exclude(pk=owned.pk)
+    for other in others.values_list("domain", flat=True):
+        reopen = reopen.exclude(_under(other))
+    reopen.update(is_ignored=False)
     owned.delete()
     messages.success(
         request, f"{owned.domain} removed from your domains. Its matches are open again."

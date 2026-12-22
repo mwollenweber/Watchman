@@ -341,6 +341,7 @@ def run_domain_searches(chunk_size=50000):
         run.search(chunk)
         NewDomain.objects.filter(domain__in=chunk).update(is_processed=True)
         count += len(chunk)
+    mark_completed(search_list)
     logger.info(f"Searched {count} new domains")
     return count
 
@@ -373,8 +374,18 @@ def run_cert_searches(chunk_size=50000):
         NewCert.objects.filter(name__in=chunk).update(is_processed=True)
         count += len(chunk)
     run.warn_skipped()
+    mark_completed(search_list)
     logger.info(f"Searched {count} new cert names")
     return count
+
+
+def mark_completed(search_list):
+    # Searches run on every run_searches now: each new name is read once by
+    # every search, so a search can't sit a run out (Search.update_interval
+    # no longer applies). last_completed still says when one last ran.
+    Search.objects.filter(pk__in=[s.pk for s in search_list]).update(
+        last_completed=timezone.now()
+    )
 
 
 def backfill_searches(chunk_size=50000):

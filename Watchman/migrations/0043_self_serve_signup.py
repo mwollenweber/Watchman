@@ -18,6 +18,20 @@ def keep_existing_running(apps, schema_editor):
     Client.objects.filter(search__is_active=True).update(is_active=True)
     Client.objects.filter(is_active=True).update(approved_at=now)
     ClientUser.objects.update(is_approved=True)
+    # Someone on each existing team has to be able to approve coworkers: the
+    # earliest plain member, unless the team already has a client admin
+    User = apps.get_model(settings.AUTH_USER_MODEL)
+    for client_id in ClientUser.objects.values_list("client_id", flat=True).distinct():
+        members = ClientUser.objects.filter(client_id=client_id)
+        if members.filter(user__user_type="clientAdmin").exists():
+            continue
+        first = (
+            members.filter(user__user_type="client", user__is_staff=False)
+            .order_by("id")
+            .first()
+        )
+        if first:
+            User.objects.filter(pk=first.user_id).update(user_type="clientAdmin")
     Search.objects.update(backfilled_at=now)
 
 
