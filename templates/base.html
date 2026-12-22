@@ -36,7 +36,10 @@
                     </ul>
                     {% if user.is_authenticated %}
                     <span class="navbar-text me-3">{{ user.email }}</span>
-                    <a class="btn btn-outline-secondary btn-sm" href="{% url 'accounts:logout' %}">Sign out</a>
+                    <form method="POST" action="{% url 'accounts:logout' %}" class="d-inline">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-outline-secondary btn-sm">Sign out</button>
+                    </form>
                     {% else %}
                     <a class="btn btn-primary btn-sm" href="{% url 'accounts:login' %}">Sign in</a>
                     {% endif %}
