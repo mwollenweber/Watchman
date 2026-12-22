@@ -1,52 +1,65 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
     <head>
         <meta charset="UTF-8">
-        <meta name="description" content="">
-        <meta name="keywords" content="">
+        <meta name="description" content="Watchman watches newly registered domains and TLS certificates for lookalikes of your company's domain.">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title> {{ title }}</title>
+        <title>{{ title|default:"Watchman" }}</title>
+        {% load static %}
+        {% load django_bootstrap5 %}
+        {% bootstrap_css %}
     </head>
 
-
     <body>
-        {% load static %}
-        {# Load the tag library #}
-        {% load django_bootstrap5 %}
+        <nav class="navbar navbar-expand-md border-bottom">
+            <div class="container">
+                <a class="navbar-brand fw-semibold" href="/">Watchman</a>
+                <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#nav" aria-controls="nav" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+                <div class="collapse navbar-collapse" id="nav">
+                    <ul class="navbar-nav me-auto">
+                        {% if user.is_authenticated %}
+                        <li class="nav-item"><a class="nav-link" href="{% url 'dashboard' %}">Dashboard</a></li>
+                        {% if has_client_access %}
+                        <li class="nav-item"><a class="nav-link" href="{% url 'team' %}">Team</a></li>
+                        <li class="nav-item"><a class="nav-link" href="{% url 'alerts' %}">Alerts</a></li>
+                        {% endif %}
+                        {% if has_client_access or user.is_staff %}
+                        <li class="nav-item"><a class="nav-link" href="{% url 'new_certs' %}">New certificates</a></li>
+                        <li class="nav-item"><a class="nav-link" href="{% url 'newdomain_files' %}">New domains</a></li>
+                        {% endif %}
+                        {% if user.is_staff %}
+                        <li class="nav-item"><a class="nav-link" href="/admin/">Admin</a></li>
+                        {% endif %}
+                        {% endif %}
+                    </ul>
+                    {% if user.is_authenticated %}
+                    <span class="navbar-text me-3">{{ user.email }}</span>
+                    <a class="btn btn-outline-secondary btn-sm" href="{% url 'accounts:logout' %}">Sign out</a>
+                    {% else %}
+                    <a class="btn btn-primary btn-sm" href="{% url 'accounts:login' %}">Sign in</a>
+                    {% endif %}
+                </div>
+            </div>
+        </nav>
 
-        {# Load CSS and JavaScript #}
-        {% bootstrap_css %}
-        {% bootstrap_javascript %}
-
-        {# Display django.contrib.messages as Bootstrap alerts #}
-        {% bootstrap_messages %}
-        <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
-
+        <div class="container mt-3">
+            {% bootstrap_messages %}
+        </div>
 
         {% block content %}
 
         {% endblock content %}
 
-        <div class="b-example-divider"></div>
-        <br><br><br><br><br>
-
         <div class="container">
-          <footer class="d-flex flex-wrap justify-content-between align-items-center py-3 my-4 border-top">
-            <div class="col-md-4 d-flex align-items-center">
-              <a href="/" class="mb-3 me-2 mb-md-0 text-body-secondary text-decoration-none lh-1">
-                <svg class="bi" width="30" height="24"><use xlink:href="#bootstrap"/></svg>
-              </a>
-              <span class="mb-3 mb-md-0 text-body-secondary">&copy; 2024 Matthew Wollenweber</span>
-            </div>
-
-            <ul class="nav col-md-4 justify-content-end list-unstyled d-flex">
-              <li class="ms-3"><a class="text-body-secondary" href="#"><svg class="bi" width="24" height="24"><use xlink:href="#twitter"/></svg></a></li>
-              <li class="ms-3"><a class="text-body-secondary" href="#"><svg class="bi" width="24" height="24"><use xlink:href="#instagram"/></svg></a></li>
-              <li class="ms-3"><a class="text-body-secondary" href="#"><svg class="bi" width="24" height="24"><use xlink:href="#facebook"/></svg></a></li>
-            </ul>
+          <footer class="d-flex flex-wrap justify-content-between align-items-center py-3 my-5 border-top">
+            <span class="text-body-secondary">&copy; {% now "Y" %} Matthew Wollenweber</span>
+            <span class="text-body-secondary">Built on ICANN zone files and Certificate Transparency logs</span>
           </footer>
         </div>
 
+        {% bootstrap_javascript %}
     </body>
 
 </html>

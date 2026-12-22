@@ -1,0 +1,605 @@
+from io import StringIO
+from unittest import mock
+
+import dns.resolver
+from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.management import call_command
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from accounts.email_domains import (
+    EmailDomainError,
+    business_domain,
+    is_free_email_domain,
+    registrable_domain,
+)
+from accounts.models import EmailDomainRule, LoginCode
+from accounts.tests import code_from_email
+from Watchman import onboarding
+from Watchman.brand import BrandMatcher, brand_label
+from Watchman.models import (
+    AlertConfig,
+    Client,
+    ClientUser,
+    Match,
+    NewCert,
+    NewDomain,
+    OwnedDomain,
+    Search,
+)
+from Watchman.tools import run_alerts, run_searches
+
+User = get_user_model()
+
+
+def no_lookups(test):
+    # Matches are enriched with MX and website lookups; keep tests off the network
+    for target in ("has_mx", "has_website"):
+        patcher = mock.patch(f"Watchman.tools.{target}", return_value=False)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
+def register(email, approve=False):
+    """A user as they are after their first sign-in."""
+    user = User.objects.create_user(email)
+    member = onboarding.provision_user(user)
+    if approve:
+        onboarding.approve_client(member.client)
+    user.refresh_from_db()
+    return user, ClientUser.objects.get(user=user)
+
+
+class EmailDomainTests(TestCase):
+    def test_registrable_domain(self):
+        self.assertEqual(registrable_domain("Mail.Corp.Example.co.uk"), "example.co.uk")
+        self.assertEqual(registrable_domain("example.com"), "example.com")
+        self.assertEqual(registrable_domain("localhost"), "")
+
+    def test_business_address_gives_its_domain(self):
+        self.assertEqual(business_domain("Jo@mail.acme.co.uk"), "acme.co.uk")
+
+    def test_free_providers_are_refused(self):
+        for email in ("jo@gmail.com", "jo@GMAIL.com", "jo@mail.yahoo.co.uk", "jo@mailinator.com"):
+            with self.assertRaises(EmailDomainError, msg=email):
+                business_domain(email)
+
+    def test_unregistrable_domain_is_refused(self):
+        with self.assertRaises(EmailDomainError):
+            business_domain("jo@localhost")
+
+    def test_rules_override_the_list(self):
+        EmailDomainRule.objects.create(domain="Gmail.com", action="allow")
+        EmailDomainRule.objects.create(domain="bigisp.example", action="block")
+        self.assertFalse(is_free_email_domain("gmail.com"))
+        self.assertTrue(is_free_email_domain("mail.bigisp.example"))
+        self.assertEqual(business_domain("jo@gmail.com"), "gmail.com")
+
+    def test_more_specific_rule_wins(self):
+        EmailDomainRule.objects.create(domain="uni.example", action="block")
+        EmailDomainRule.objects.create(domain="staff.uni.example", action="allow")
+        self.assertTrue(is_free_email_domain("students.uni.example"))
+        self.assertFalse(is_free_email_domain("staff.uni.example"))
+
+    @override_settings(SIGNUP_CHECK_MX=True)
+    def test_domain_without_mail_is_refused(self):
+        with mock.patch("dns.resolver.resolve", side_effect=dns.resolver.NXDOMAIN):
+            with self.assertRaises(EmailDomainError):
+                business_domain("jo@acme-typo.com", check_mx=True)
+        # A lookup that fails on our side lets the address through
+        with mock.patch("dns.resolver.resolve", side_effect=dns.resolver.LifetimeTimeout):
+            self.assertEqual(business_domain("jo@acme.com", check_mx=True), "acme.com")
+
+
+@override_settings(LOGIN_CODE_RESEND_SECONDS=0)
+class SignupFlowTests(TestCase):
+    def sign_in(self, email):
+        self.client.post(reverse("accounts:login"), {"email": email})
+        code = code_from_email(mail.outbox[-1])
+        return self.client.post(reverse("accounts:verify"), {"code": code})
+
+    def test_free_address_gets_no_code(self):
+        response = self.client.post(reverse("accounts:login"), {"email": "jo@gmail.com"})
+        self.assertContains(response, "personal email provider")
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(LoginCode.objects.count(), 0)
+
+    def test_existing_user_at_free_address_still_signs_in(self):
+        User.objects.create_superuser("boss@gmail.com")
+        response = self.client.post(reverse("accounts:login"), {"email": "boss@gmail.com"})
+        self.assertRedirects(response, reverse("accounts:verify"))
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_first_sign_in_creates_pending_client_and_tells_admins(self):
+        User.objects.create_superuser("root@watchman.example")
+        self.sign_in("jo@mail.acme.com")
+
+        client = Client.objects.get(domain="acme.com")
+        self.assertEqual(client.name, "acme.com")
+        self.assertFalse(client.is_active)
+        self.assertTrue(client.is_pending)
+        self.assertTrue(client.is_verified)
+        member = ClientUser.objects.get(user__email="jo@mail.acme.com")
+        self.assertTrue(member.is_admin)
+        # Nothing is monitored yet
+        self.assertFalse(Search.objects.exists())
+
+        notice = mail.outbox[-1]
+        self.assertEqual(notice.to, ["root@watchman.example"])
+        self.assertIn("acme.com is waiting for approval", notice.subject)
+        self.assertIn(f"/admin/Watchman/client/{client.id}/change/", notice.body)
+
+        response = self.client.get("/", follow=True)
+        self.assertContains(response, "acme.com is waiting for approval")
+
+    def test_coworker_waits_for_client_admin(self):
+        admin, _ = register("jo@acme.com", approve=True)
+        mail.outbox.clear()
+        self.sign_in("sam@acme.com")
+
+        self.assertEqual(Client.objects.count(), 1)
+        member = ClientUser.objects.get(user__email="sam@acme.com")
+        self.assertFalse(member.is_approved)
+        self.assertEqual(member.user.user_type, "client")
+        notice = mail.outbox[-1]
+        self.assertEqual(notice.to, ["jo@acme.com"])
+        self.assertIn("sam@acme.com asked to join", notice.subject)
+
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, "Waiting for your team")
+        # No data pages until approved
+        self.assertRedirects(self.client.get(reverse("team")), reverse("dashboard"))
+        self.assertRedirects(self.client.get(reverse("new_certs")), reverse("dashboard"))
+        self.assertEqual(self.client.get("/api/hits/").status_code, 403)
+        self.assertEqual(self.client.get("/api/search/?search_type=new_cert&value=a").status_code, 403)
+
+    @override_settings(SIGNUP_REQUIRES_APPROVAL=False)
+    def test_approval_can_be_switched_off(self):
+        self.sign_in("jo@acme.com")
+        client = Client.objects.get(domain="acme.com")
+        self.assertTrue(client.is_active)
+        self.assertTrue(Search.objects.filter(client=client, method="brand").exists())
+
+    def test_staff_get_no_client(self):
+        staff = User.objects.create_superuser("root@acme.com")
+        self.assertIsNone(onboarding.provision_user(staff))
+        self.assertFalse(Client.objects.exists())
+
+    def test_landing_page_for_visitors(self):
+        response = self.client.get("/")
+        self.assertContains(response, "Monitor my domain")
+        self.assertContains(response, reverse("accounts:login"))
+
+
+class ApprovalTests(TestCase):
+    def test_approving_a_client_starts_monitoring(self):
+        user, member = register("jo@acme.co.uk")
+        mail.outbox.clear()
+        onboarding.approve_client(member.client)
+
+        client = Client.objects.get(pk=member.client.pk)
+        self.assertTrue(client.is_active)
+        self.assertIsNotNone(client.approved_at)
+        search = Search.objects.get(client=client)
+        self.assertEqual((search.method, search.criteria, search.database), ("brand", "acme", "all"))
+        self.assertIsNone(search.backfilled_at)
+        self.assertEqual(
+            list(AlertConfig.objects.filter(client=client).values_list("alert_type", flat=True)),
+            ["emailDigest"],
+        )
+        self.assertEqual([m.to for m in mail.outbox], [["jo@acme.co.uk"]])
+        self.assertIn("now monitoring acme.co.uk", mail.outbox[0].subject)
+
+        # Approving again changes nothing and sends nothing
+        onboarding.approve_client(client)
+        self.assertEqual(Search.objects.count(), 1)
+        self.assertEqual(AlertConfig.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_admin_action_and_checkbox_approve(self):
+        root = User.objects.create_superuser("root@watchman.example")
+        _, first = register("jo@acme.com")
+        _, second = register("al@globex.com")
+        self.client.force_login(root)
+
+        response = self.client.get("/admin/Watchman/client/?approval=pending")
+        self.assertContains(response, "acme.com")
+        self.client.post(
+            "/admin/Watchman/client/",
+            {"action": "approve", "_selected_action": [first.client.pk]},
+        )
+        first.client.refresh_from_db()
+        self.assertTrue(first.client.is_active)
+        self.assertEqual(first.client.approved_by, root)
+        self.assertTrue(Search.objects.filter(client=first.client).exists())
+
+        self.client.post(
+            f"/admin/Watchman/client/{second.client.pk}/change/",
+            {"name": "globex.com", "domain": "globex.com", "is_active": "on", "is_verified": "on",
+             "max_seats": 5, "created_0": "2026-12-01", "created_1": "00:00:00"},
+        )
+        second.client.refresh_from_db()
+        self.assertTrue(second.client.is_active)
+        self.assertTrue(Search.objects.filter(client=second.client).exists())
+
+    def test_member_approval_respects_seats(self):
+        _, admin = register("jo@acme.com", approve=True)
+        Client.objects.filter(pk=admin.client.pk).update(max_seats=2)
+        _, sam = register("sam@acme.com")
+        _, kim = register("kim@acme.com")
+        mail.outbox.clear()
+
+        onboarding.approve_member(sam, approved_by=admin.user)
+        self.assertTrue(ClientUser.objects.get(pk=sam.pk).is_approved)
+        self.assertEqual(mail.outbox[-1].to, ["sam@acme.com"])
+        with self.assertRaises(onboarding.SeatLimitError):
+            onboarding.approve_member(kim, approved_by=admin.user)
+
+    def test_client_set_up_by_hand_is_not_handed_to_the_first_arrival(self):
+        root = User.objects.create_superuser("root@watchman.example")
+        client = Client.objects.create(name="Acme Inc", domain="acme.com", is_active=True)
+        mail.outbox.clear()
+        user, member = register("jo@acme.com")
+        self.assertEqual(member.client, client)
+        self.assertFalse(member.is_approved)
+        self.assertEqual(user.user_type, "client")
+        # No admin of its own, so the site's admins are asked
+        self.assertEqual(mail.outbox[-1].to, ["root@watchman.example"])
+
+        # Approved from the admin site, they become the client's admin
+        self.client.force_login(root)
+        self.client.post(
+            "/admin/Watchman/clientuser/",
+            {"action": "approve", "_selected_action": [member.pk]},
+        )
+        member.refresh_from_db()
+        self.assertTrue(member.is_admin)
+
+    def test_activating_a_client_set_up_by_hand_adds_nothing(self):
+        client = Client.objects.create(name="Acme Inc", domain="acme.com")
+        onboarding.approve_client(client)
+        self.assertTrue(Client.objects.get(pk=client.pk).is_active)
+        self.assertFalse(Search.objects.exists())
+        self.assertFalse(AlertConfig.objects.exists())
+
+    def test_return_link_stays_on_site(self):
+        user, member = register("jo@acme.com", approve=True)
+        match = Match.objects.create(
+            domain="acme.net", client=member.client, search=Search.objects.get(client=member.client)
+        )
+        self.client.force_login(user)
+        response = self.client.post(
+            reverse("match_action", args=[match.id]),
+            {"action": "reviewed", "return": "https://evil.example/"},
+        )
+        self.assertRedirects(response, reverse("dashboard"))
+        response = self.client.post(
+            reverse("match_action", args=[match.id]),
+            {"action": "reviewed", "return": "/dashboard/?show=all"},
+        )
+        self.assertRedirects(response, "/dashboard/?show=all")
+
+
+class DashboardTests(TestCase):
+    def setUp(self):
+        self.user, self.member = register("jo@acme.com", approve=True)
+        self.org = self.member.client
+        self.search = Search.objects.get(client=self.org)
+        self.match = Match.objects.create(
+            domain="acme-login.net", client=self.org, search=self.search, reason="contains"
+        )
+        _, other = register("al@globex.com", approve=True)
+        self.other_match = Match.objects.create(
+            domain="globex-pay.com", client=other.client, search=Search.objects.get(client=other.client)
+        )
+        self.client.force_login(self.user)
+
+    def test_shows_only_own_matches(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, "acme-login.net")
+        self.assertContains(response, "appear after the next daily run")
+        self.assertNotContains(response, "globex-pay.com")
+
+    def test_cannot_act_on_another_clients_match(self):
+        response = self.client.post(
+            reverse("match_action", args=[self.other_match.id]), {"action": "fp"}
+        )
+        self.assertEqual(response.status_code, 404)
+        self.other_match.refresh_from_db()
+        self.assertFalse(self.other_match.is_fp)
+
+    def test_false_positive_and_reopen(self):
+        self.client.post(reverse("match_action", args=[self.match.id]), {"action": "fp"})
+        self.match.refresh_from_db()
+        self.assertTrue(self.match.is_fp)
+        row = "<code>acme-login.net</code>"
+        self.assertNotContains(self.client.get(reverse("dashboard")), row)
+        self.assertContains(self.client.get(reverse("dashboard") + "?show=dismissed"), row)
+        self.client.post(reverse("match_action", args=[self.match.id]), {"action": "reopen"})
+        self.match.refresh_from_db()
+        self.assertFalse(self.match.is_fp)
+
+    def test_this_is_ours_dismisses_the_whole_domain(self):
+        sub = Match.objects.create(domain="www.acme-login.net", client=self.org, search=self.search)
+        self.client.post(reverse("match_action", args=[sub.id]), {"action": "ours"})
+        owned = OwnedDomain.objects.get(client=self.org)
+        self.assertEqual(owned.domain, "acme-login.net")
+        self.assertEqual(Match.objects.filter(client=self.org, is_ignored=True).count(), 2)
+
+        self.client.post(reverse("owned_domain_remove", args=[owned.id]))
+        self.assertFalse(OwnedDomain.objects.exists())
+        self.assertEqual(Match.objects.filter(client=self.org, is_ignored=True).count(), 0)
+
+    def test_team_admin_approves_and_removes(self):
+        _, sam = register("sam@acme.com")
+        response = self.client.get(reverse("team"))
+        self.assertContains(response, "sam@acme.com")
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "approve"})
+        self.assertTrue(ClientUser.objects.get(pk=sam.pk).is_approved)
+
+        # A member who isn't the admin can't manage the team
+        self.client.force_login(sam.user)
+        self.client.post(reverse("team_action", args=[self.member.id]), {"action": "remove"})
+        self.assertTrue(ClientUser.objects.filter(pk=self.member.pk).exists())
+
+        self.client.force_login(self.user)
+        self.client.post(reverse("team_action", args=[self.member.id]), {"action": "remove"})
+        self.assertTrue(ClientUser.objects.filter(pk=self.member.pk).exists())
+        self.client.post(reverse("team_action", args=[sam.id]), {"action": "remove"})
+        self.assertFalse(ClientUser.objects.filter(pk=sam.pk).exists())
+
+    def test_cannot_manage_another_clients_member(self):
+        other = ClientUser.objects.get(user__email="al@globex.com")
+        response = self.client.post(reverse("team_action", args=[other.id]), {"action": "remove"})
+        self.assertEqual(response.status_code, 404)
+
+    def test_alert_settings(self):
+        response = self.client.post(
+            reverse("alerts"), {"slack_webhook": "https://evil.example/hook"}
+        )
+        self.assertContains(response, "starts with https://hooks.slack.com/")
+        self.assertFalse(AlertConfig.objects.filter(alert_type="slackWebhook").exists())
+
+        hook = "https://hooks.slack.com/services/T0/B0/x"
+        self.client.post(reverse("alerts"), {"slack_webhook": hook})
+        config = AlertConfig.objects.get(client=self.org, alert_type="slackWebhook")
+        self.assertEqual(config.settings, {"webhook": hook})
+        # The unticked box turned this user's digest off
+        self.assertFalse(ClientUser.objects.get(pk=self.member.pk).email_alerts)
+
+        self.client.post(reverse("alerts"), {"email_alerts": "on", "slack_webhook": ""})
+        self.assertFalse(AlertConfig.objects.filter(alert_type="slackWebhook").exists())
+        self.assertTrue(ClientUser.objects.get(pk=self.member.pk).email_alerts)
+
+    def test_member_cannot_set_slack(self):
+        _, sam = register("sam@acme.com")
+        onboarding.approve_member(sam)
+        self.client.force_login(sam.user)
+        self.assertNotContains(self.client.get(reverse("alerts")), "Slack incoming webhook")
+        self.client.post(
+            reverse("alerts"), {"slack_webhook": "https://hooks.slack.com/services/T0/B0/x"}
+        )
+        self.assertFalse(AlertConfig.objects.filter(alert_type="slackWebhook").exists())
+
+    def test_staff_dashboard_lists_pending_clients(self):
+        register("new@initech.com")
+        self.client.force_login(User.objects.create_superuser("root@watchman.example"))
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, "initech.com")
+        self.assertNotContains(response, "globex.com")
+
+
+class BrandMatcherTests(TestCase):
+    def check(self, name, label="example", own=("example.com",)):
+        return BrandMatcher(label, own).check(name)
+
+    def test_label(self):
+        self.assertEqual(brand_label("example.co.uk"), "example")
+
+    def test_own_names_never_match(self):
+        for name in ("example.com", "www.example.com", "*.mail.example.com"):
+            self.assertIsNone(self.check(name), name)
+
+    def test_same_name(self):
+        for name in ("example.net", "www.example.co.uk", "*.example.shop"):
+            self.assertEqual(self.check(name), "same name", name)
+
+    def test_lookalike(self):
+        # Lookalike characters, hyphens, then one edit
+        for name in ("examp1e.org", "ex-ample.io", "ex\u0430mple.com", "xn--exmple-cua.com",
+                     "exampel.com", "exmple.net", "examples.dev", "exampla.com"):
+            self.assertEqual(self.check(name), "lookalike", name)
+
+    def test_contains(self):
+        for name in ("example-login.com", "secure.example.com.evil.net", "*.myexampleshop.xyz"):
+            self.assertEqual(self.check(name), "contains", name)
+
+    def test_unrelated(self):
+        for name in ("sample.com", "temple.org", "localhost", "exams.com"):
+            self.assertIsNone(self.check(name), name)
+
+    def test_short_labels_only_match_exactly(self):
+        self.assertEqual(self.check("ibm.net", label="ibm", own=("ibm.com",)), "same name")
+        self.assertIsNone(self.check("ibn.com", label="ibm", own=("ibm.com",)))
+        self.assertIsNone(self.check("ibmcloud.net", label="ibm", own=("ibm.com",)))
+
+    def test_long_labels_allow_two_edits(self):
+        self.assertEqual(
+            self.check("micorsotf.com", label="microsoft", own=("microsoft.com",)), "lookalike"
+        )
+
+
+class SearchRunTests(TestCase):
+    def setUp(self):
+        no_lookups(self)
+        for name in ("acme.net", "acmee.org", "unrelated.com"):
+            NewDomain.objects.create(domain=name, tld=name.rsplit(".", 1)[-1])
+        for name in ("login.acme.com", "acme.com.evil.net"):
+            NewCert.objects.create(name=name, tld=name.rsplit(".", 1)[-1])
+
+    def matches(self, client=None):
+        found = Match.objects.all()
+        if client:
+            found = found.filter(client=client)
+        return sorted(found.values_list("domain", "reason"))
+
+    def test_pending_client_is_not_searched(self):
+        _, member = register("jo@acme.com")
+        Search.objects.create(client=member.client, method="brand", criteria="acme")
+        run_searches()
+        self.assertEqual(Match.objects.count(), 0)
+
+    def test_backfill_then_only_new_names(self):
+        _, member = register("jo@acme.com", approve=True)
+        run_searches()
+        # acme is four letters, so only the same name and names under other
+        # domains match; the client's own cert is left out
+        self.assertEqual(self.matches(), [("acme.net", "same name")])
+        search = Search.objects.get(client=member.client)
+        self.assertIsNotNone(search.backfilled_at)
+
+        # The next run marks what exists as processed and finds only new names
+        NewDomain.objects.create(domain="acme.shop", tld="shop")
+        with mock.patch("Watchman.tools.SearchRun.search", autospec=True) as searched:
+            run_searches()
+        seen = [name for call in searched.call_args_list for name in call.args[1]]
+        self.assertIn("acme.shop", seen)
+        run_searches()
+        self.assertFalse(NewDomain.objects.filter(is_processed=False).exists())
+        self.assertFalse(NewCert.objects.filter(is_processed=False).exists())
+        with mock.patch("Watchman.tools.SearchRun.search", autospec=True) as searched:
+            run_searches()
+        searched.assert_not_called()
+
+    def test_longer_label_matches_inside_names(self):
+        NewCert.objects.create(name="globex.com.evil.net", tld="net")
+        NewDomain.objects.create(domain="globex-pay.com", tld="com")
+        NewDomain.objects.create(domain="g1obex.org", tld="org")
+        _, member = register("al@globex.com", approve=True)
+        run_searches()
+        self.assertEqual(
+            self.matches(member.client),
+            [("g1obex.org", "lookalike"), ("globex-pay.com", "contains"), ("globex.com.evil.net", "contains")],
+        )
+
+    def test_owned_domains_are_left_out(self):
+        _, member = register("jo@acme.com", approve=True)
+        OwnedDomain.objects.create(client=member.client, domain="acme.net")
+        run_searches()
+        self.assertEqual(self.matches(), [])
+
+    def test_clearing_backfill_runs_a_search_again(self):
+        _, member = register("jo@acme.com", approve=True)
+        # The backfill, then the pass that marks the names processed
+        run_searches()
+        run_searches()
+        Match.objects.all().delete()
+        run_searches()
+        self.assertEqual(Match.objects.count(), 0)
+        Search.objects.update(backfilled_at=None)
+        run_searches()
+        self.assertEqual(self.matches(), [("acme.net", "same name")])
+
+    def test_existing_search_types_still_run(self):
+        org = Client.objects.create(name="Old", domain="old.example", is_active=True)
+        Search.objects.create(
+            client=org, method="substring", criteria="acme", database="newdomains",
+            backfilled_at=timezone.now(),
+        )
+        run_searches()
+        self.assertEqual(
+            sorted(Match.objects.values_list("domain", flat=True)),
+            ["acme.com.evil.net", "acme.net", "acmee.org", "login.acme.com"],
+        )
+
+
+class DigestTests(TestCase):
+    def setUp(self):
+        self.user, self.member = register("jo@acme.com", approve=True)
+        self.org = self.member.client
+        self.search = Search.objects.get(client=self.org)
+        mail.outbox.clear()
+
+    def add(self, domain, **kwargs):
+        return Match.objects.create(domain=domain, client=self.org, search=self.search, **kwargs)
+
+    def test_one_email_lists_new_matches(self):
+        self.add("acme.net", reason="same name", has_mx=True)
+        self.add("acmee.org", reason="lookalike")
+        self.add("acme-ours.com", is_ignored=True)
+        with mock.patch("Watchman.tools.build_message") as build_message:
+            run_alerts()
+        build_message.assert_not_called()
+
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.to, ["jo@acme.com"])
+        self.assertIn("2 new lookalikes of acme.com", message.subject)
+        self.assertIn("acme.net  (same name)  [receives email]", message.body)
+        self.assertIn("acmee.org", message.body)
+        self.assertNotIn("acme-ours.com", message.body)
+        self.assertEqual(Match.objects.filter(has_alerted=True).count(), 2)
+
+        run_alerts()
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_goes_to_approved_members_who_want_it(self):
+        _, sam = register("sam@acme.com")
+        onboarding.approve_member(sam)
+        _, kim = register("kim@acme.com")
+        self.member.email_alerts = False
+        self.member.save()
+        mail.outbox.clear()
+        self.add("acme.net")
+        run_alerts()
+        self.assertEqual([m.to for m in mail.outbox], [["sam@acme.com"]])
+
+    def test_nothing_sent_while_client_is_off(self):
+        Client.objects.filter(pk=self.org.pk).update(is_active=False)
+        self.add("acme.net")
+        run_alerts()
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertFalse(Match.objects.get().has_alerted)
+
+
+class LoginCodeCommandTests(TestCase):
+    def test_prints_a_working_code(self):
+        out = StringIO()
+        call_command("login_code", "root@watchman.example", stdout=out)
+        code = out.getvalue().split(": ")[1][:6]
+        self.assertTrue(LoginCode.verify("root@watchman.example", code))
+        self.assertEqual(len(mail.outbox), 0)
+
+
+class MigrationTests(TransactionTestCase):
+    """0043 must leave what was being monitored running."""
+
+    def test_existing_clients_and_searches_keep_running(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+
+        before = [("Watchman", "0042_ct_logs_and_new_certs"), ("accounts", "0002_passwordless_email_login")]
+        executor = MigrationExecutor(connection)
+        executor.migrate(before)
+        apps = executor.loader.project_state(before).apps
+        OldClient = apps.get_model("Watchman", "Client")
+        searched = OldClient.objects.create(name="Searched", domain="a.example")
+        idle = OldClient.objects.create(name="Idle", domain="b.example")
+        apps.get_model("Watchman", "Search").objects.create(
+            client=searched, method="substring", criteria="a"
+        )
+        user = apps.get_model("accounts", "CustomUser").objects.create(email="u@a.example", password="x")
+        apps.get_model("Watchman", "ClientUser").objects.create(user=user, client=searched)
+
+        after = [("Watchman", "0043_self_serve_signup")]
+        executor = MigrationExecutor(connection)
+        executor.migrate(after)
+
+        self.assertTrue(Client.objects.get(name="Searched").is_active)
+        self.assertIsNotNone(Client.objects.get(name="Searched").approved_at)
+        self.assertFalse(Client.objects.get(name="Idle").is_active)
+        self.assertTrue(Client.objects.get(name="Idle").is_pending)
+        self.assertTrue(ClientUser.objects.get().is_approved)
+        self.assertIsNotNone(Search.objects.get().backfilled_at)

@@ -1,0 +1,7 @@
+{{ user.email }} signed up to monitor {{ client.domain }}.
+
+Nothing is monitored and no alerts are sent until you approve the client:
+
+    {{ base_url }}/admin/Watchman/client/{{ client.id }}/change/
+
+Tick "Is active" and save, or select it in the client list and choose "Approve selected clients". To turn the request down, delete the client.

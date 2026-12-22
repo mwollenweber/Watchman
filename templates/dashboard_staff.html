@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4">
+    <h1 class="h3">Approvals</h1>
+    {% if pending_clients %}
+    <p>These companies signed up and are waiting for approval. Nothing is monitored for them until then.</p>
+    <table class="table">
+        <thead><tr><th>Domain</th><th>Signed up</th><th></th></tr></thead>
+        <tbody>
+            {% for client in pending_clients %}
+            <tr>
+                <td>{{ client.domain }}</td>
+                <td>{{ client.created|date:"Y-m-d H:i" }}</td>
+                <td><a href="/admin/Watchman/client/{{ client.id }}/change/">Review</a></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <p><a href="/admin/Watchman/client/?approval=pending">Approve several at once in the admin</a></p>
+    {% else %}
+    <p class="text-body-secondary">No companies are waiting for approval.</p>
+    {% endif %}
+    {% if pending_members %}
+    <p>
+        {{ pending_members }} coworker request{{ pending_members|pluralize }} waiting. Each client's own admin approves these;
+        <a href="/admin/Watchman/clientuser/?is_approved__exact=0">see them in the admin</a>.
+    </p>
+    {% endif %}
+</div>
+{% endblock content %}

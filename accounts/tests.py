@@ -135,7 +135,8 @@ class LoginFlowTests(TestCase):
         self.assertRedirects(response, "/", fetch_redirect_response=False)
 
         user = User.objects.get(email="new@example.com")
-        self.assertEqual(user.user_type, "client")
+        # The first person from a domain is its client's admin
+        self.assertEqual(user.user_type, "clientAdmin")
         self.assertFalse(user.has_usable_password())
         self.assertEqual(int(self.client.session["_auth_user_id"]), user.pk)
 

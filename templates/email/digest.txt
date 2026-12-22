@@ -1,0 +1,11 @@
+Watchman found {{ count }} new name{{ count|pluralize }} that look{{ count|pluralize:"s," }} like {{ client.domain|default:client.name }}:
+{% for match in matches %}
+    {{ match.domain }}{% if match.reason %}  ({{ match.reason }}){% endif %}{% if match.has_mx %}  [receives email]{% endif %}{% if match.has_website %}  [has a website]{% endif %}{% endfor %}
+{% if more %}
+...and {{ more }} more.
+{% endif %}
+Review them, and mark the ones that are yours or harmless:
+
+    {{ base_url }}/dashboard/
+
+To stop these emails, turn them off under Alerts on your dashboard.

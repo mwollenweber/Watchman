@@ -14,25 +14,77 @@ def one_year_ago():
 
 
 class Client(models.Model):
+    # A business being monitored. Self-registered clients are created when
+    # the first person with an email address at `domain` signs in, with the
+    # domain as the name. Nothing is monitored until an admin approves the
+    # client, which sets is_active and approved_at.
     id = models.AutoField(primary_key=True)
     name = models.CharField(
         max_length=255, unique=True, db_index=True, blank=False, null=False
     )
     is_active = models.BooleanField(default=False, db_index=True)
+    # Someone has signed in with an email address at `domain`
     is_verified = models.BooleanField(default=False, db_index=True)
+    # Most users the client may have; 0 for no limit
     max_seats = models.IntegerField(default=0)
     domain = models.CharField(max_length=255, db_index=True)
+    created = models.DateTimeField(default=timezone.now, blank=True)
+    # Null until the client is first approved. An inactive client with a
+    # date here was turned off after approval rather than never approved.
+    approved_at = models.DateTimeField(blank=True, null=True)
+    approved_by = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, blank=True, null=True, related_name="+"
+    )
+
+    @property
+    def is_pending(self):
+        return not self.is_active and self.approved_at is None
 
     def __str__(self):
         return self.name
 
 
 class ClientUser(models.Model):
+    # A user's membership of a client. The first user of a self-registered
+    # client is its admin (user_type "clientAdmin"); coworkers who sign in
+    # later wait here unapproved until that admin lets them in.
     user = models.OneToOneField(CustomUser, on_delete=models.CASCADE)
-    client = models.OneToOneField(Client, on_delete=models.CASCADE)
+    client = models.ForeignKey(Client, on_delete=models.CASCADE)
+    is_approved = models.BooleanField(default=False, db_index=True)
+    approved_by = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, blank=True, null=True, related_name="+"
+    )
+    # Gets the email digest of new matches
+    email_alerts = models.BooleanField(default=True)
+    created = models.DateTimeField(default=timezone.now, blank=True)
+
+    @property
+    def is_admin(self):
+        return self.is_approved and self.user.user_type == "clientAdmin"
 
     def __str__(self):
         return f"{self.user.email}"
+
+
+class OwnedDomain(models.Model):
+    # A domain the client says is its own, besides Client.domain. Names under
+    # it are never brand matches.
+    client = models.ForeignKey(Client, on_delete=models.CASCADE)
+    domain = models.CharField(max_length=255, db_index=True)
+    added_by = models.ForeignKey(
+        CustomUser, on_delete=models.SET_NULL, blank=True, null=True, related_name="+"
+    )
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["client", "domain"], name="unique_client_owned_domain"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.client}: {self.domain}"
 
 
 class Domain(models.Model):
@@ -70,6 +122,9 @@ class Search(models.Model):
         ("regex", "regex"),
         ("substring", "substring"),
         ("strdistance", "strdistance"),
+        # Lookalikes of a name: `criteria` is the label of the client's
+        # domain ("example" for example.com). See Watchman/brand.py.
+        ("brand", "brand"),
     )
 
     id = models.AutoField(primary_key=True)
@@ -95,6 +150,11 @@ class Search(models.Model):
     )
     is_approved = models.BooleanField(default=True, blank=True, db_index=True)
     method = models.CharField(max_length=20, choices=SEARCH_METHOD_CHOICES)
+    # When the search was first run over every name already collected. Null
+    # for a new search, and cleared to make run_searches start it over (after
+    # its criteria change, say). A search with a date here is only run
+    # against names that arrive afterwards.
+    backfilled_at = models.DateTimeField(blank=True, null=True)
 
     list_display = ["client", "method", "criteria"]
 
@@ -122,6 +182,8 @@ class Match(models.Model):
     has_alerted = models.BooleanField(default=False, db_index=True)
     tlp = models.CharField(max_length=255, db_index=True, default="YELLOW")
     search = models.ForeignKey(Search, on_delete=models.CASCADE)
+    # Why a brand search matched: "same name", "lookalike" or "contains"
+    reason = models.CharField(max_length=32, blank=True, default="")
 
     def __str__(self):
         return f"{self.client}: {self.domain}"
@@ -181,6 +243,9 @@ class AlertConfig(models.Model):
         ("slackWebhook", "slackWebhook"),
         ("email", "email"),
         ("gmail", "gmail"),
+        # One email per run listing the client's new matches, sent through
+        # the site's own mail settings to its users. No settings needed.
+        ("emailDigest", "emailDigest"),
         # ("s3", "s3"),
     )
     alert_type = models.CharField(
@@ -192,7 +257,7 @@ class AlertConfig(models.Model):
     last_run = models.DateTimeField(auto_now_add=True, blank=True)
     last_completed = models.DateTimeField(auto_now_add=True, blank=True)
     enabled = models.BooleanField(default=True, db_index=True)
-    settings = models.JSONField()
+    settings = models.JSONField(blank=True, default=dict)
 
     def __str__(self):
         return f"{self.client}: {self.alert_type}"

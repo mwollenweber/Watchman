@@ -8,8 +8,9 @@
                 <div class="col-md-5">
                     <h1 class="text-center">Sign in</h1>
                     <p class="text-center text-body-secondary">
-                        Enter your email address and we'll send you a one-time login code.
-                        No password needed. New here? This is also how you register.
+                        Enter your work email and we'll send you a one-time login code.
+                        No password needed. New here? This is also how you sign up:
+                        we monitor the domain your address is on.
                     </p>
                     <form method="POST" action="{% url 'accounts:login' %}">
                         {% csrf_token %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <div class="row justify-content-center py-5">
+        <div class="col-lg-7">
+            {% if state == "client_pending" %}
+            <h1 class="h3">{{ client.domain }} is waiting for approval</h1>
+            <p>
+                Thanks for signing up. We review each new company before monitoring starts,
+                and we've been told about yours. You'll get an email at {{ user.email }} when
+                it's approved; there is nothing more you need to do.
+            </p>
+            <p class="text-body-secondary">
+                Once approved, Watchman watches new domain registrations and TLS certificates
+                for lookalikes of <strong>{{ client.domain }}</strong>, starting with the ones already on record.
+            </p>
+            {% elif state == "member_pending" %}
+            <h1 class="h3">Waiting for your team's admin</h1>
+            <p>
+                {{ client.domain|default:client.name }} is already on Watchman. Its admin has been
+                emailed your request to join and needs to approve it before you can see anything.
+                You'll get an email at {{ user.email }} when they do.
+            </p>
+            {% elif state == "client_inactive" %}
+            <h1 class="h3">Monitoring is switched off</h1>
+            <p>
+                Monitoring for {{ client.domain|default:client.name }} has been turned off.
+                Contact us if you think that's a mistake.
+            </p>
+            {% else %}
+            <h1 class="h3">No company on this account</h1>
+            <p>
+                Watchman monitors the domain of a work email address, and {{ user.email }}
+                isn't one. Sign out and sign in with your work address to monitor your company's domain.
+            </p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock content %}

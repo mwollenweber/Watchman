@@ -15,6 +15,8 @@ from Watchman.tools import (
     newdomain_file_url,
 )
 from Watchman.settings import BASE_URL
+from Watchman.dashboard import approved_required, has_client_access
+from Watchman.onboarding import membership_for
 
 
 logger = logging.getLogger(__name__)
@@ -23,16 +25,6 @@ logger = logging.getLogger(__name__)
 def current_datetime(request):
     now = datetime.now(timezone.utc)
     return JsonResponse({"status": "ok", "now": f"{now.isoformat()}"})
-
-
-@require_http_methods(["GET"])
-def index(request):
-    if request.content_type == "application/json":
-        return JsonResponse({"status": "ok"})
-    else:
-        template = loader.get_template("base.html")
-        context = {}
-        return HttpResponse(template.render(context, request))
 
 
 @permission_required("is_superuser")
@@ -57,7 +49,7 @@ def zone_status(request):
     return JsonResponse(ret)
 
 
-@login_required()
+@approved_required
 @require_http_methods(["GET"])
 def is_nod(request):
     value = request.GET.get("value", "example.com")
@@ -84,7 +76,7 @@ def is_nod(request):
         )
 
 
-@login_required()
+@approved_required
 @require_http_methods(["GET"])
 def search(request):
     required_params = ["value", "type"]
@@ -178,7 +170,12 @@ def hits(request):
         else:
             hit_list = Match.objects.all()
     else:
-        myuser = ClientUser.objects.filter(user=request.user).first()
+        myuser = membership_for(request.user)
+        if not has_client_access(myuser):
+            return JsonResponse(
+                {"status": "error", "error": "Your account is waiting for approval."},
+                status=403,
+            )
         if event_id:
             hit_list = Match.objects.filter(id=event_id, client=myuser.client).all()
         else:
@@ -218,8 +215,8 @@ def view_alerts(request):
     return JsonResponse(status=200)
 
 
+@approved_required
 @require_http_methods(["GET"])
-@login_required()
 def newdomain_files(request):
     # Lists the new-domain files in S3 for ?date=YYYY-MM-DD, or the latest day.
     # Add ?format=json for JSON.
@@ -251,16 +248,16 @@ def newdomain_files(request):
     return render(request, "newdomain_files.html", context)
 
 
+@approved_required
 @require_http_methods(["GET"])
-@login_required()
 def newdomain_file(request, key):
     if not NEWDOMAIN_FILE_RE.match(key):
         raise Http404()
     return redirect(newdomain_file_url(key))
 
 
+@approved_required
 @require_http_methods(["GET"])
-@login_required()
 def new_certs(request, as_json=False):
     # Hostnames from newly logged certificates, newest first. ?q= filters by
     # substring, ?page= and ?per_page= page through them, ?format=json for JSON.

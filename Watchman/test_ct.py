@@ -431,7 +431,9 @@ class IngestTests(TestCase):
 
 class SearchTests(TestCase):
     def setUp(self):
-        self.client_org = Client.objects.create(name="Acme", domain="acme.example")
+        self.client_org = Client.objects.create(
+            name="Acme", domain="acme.example", is_active=True
+        )
         for name in ("acme-login.example.com", "login.acme.evil.net", "unrelated.org"):
             NewCert.objects.create(name=name, tld=name.rsplit(".", 1)[-1])
         NewCert.objects.create(name="acme.ignored.com", tld="com", is_ignored=True)
@@ -441,8 +443,13 @@ class SearchTests(TestCase):
             self.addCleanup(patcher.stop)
 
     def add_search(self, database, method="substring", criteria="acme"):
+        # Already backfilled, so run_cert_searches picks it up
         return Search.objects.create(
-            client=self.client_org, database=database, method=method, criteria=criteria
+            client=self.client_org,
+            database=database,
+            method=method,
+            criteria=criteria,
+            backfilled_at=timezone.now(),
         )
 
     def test_newcerts_search_matches_cert_names_once(self):
@@ -506,7 +513,10 @@ class ViewTests(TestCase):
         NewCert.objects.create(name="wild.example.org", tld="org", is_wildcard=True)
         NewCert.objects.create(name="hidden.example.com", tld="com", is_ignored=True)
         User = get_user_model()
-        self.user = User.objects.create(**{User.USERNAME_FIELD: "user@example.com"})
+        # Staff: the data pages need an approved account
+        self.user = User.objects.create(
+            **{User.USERNAME_FIELD: "user@example.com"}, is_staff=True
+        )
 
     def test_requires_login(self):
         for url in ("/newcerts/", "/api/newcerts/"):

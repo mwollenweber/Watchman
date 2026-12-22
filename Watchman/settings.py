@@ -129,7 +129,24 @@ LOGIN_CODE_MAX_PER_HOUR = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR") or 5)
 # Codes one IP address may request in an hour, across all email addresses
 LOGIN_CODE_MAX_PER_HOUR_PER_IP = int(os.getenv("LOGIN_CODE_MAX_PER_HOUR_PER_IP") or 20)
 
-# Outgoing email, used to deliver login codes. Without EMAIL_HOST, codes are
+# Sessions last this long, since every sign-in costs an email round trip
+SESSION_COOKIE_AGE = int(os.getenv("SESSION_DAYS") or 30) * 86400
+
+# Registration. A new address must be a business address: free mailbox
+# providers are turned away (accounts/email_domains.py) and, with
+# SIGNUP_CHECK_MX, so are domains that can't receive mail. The business's
+# domain becomes a Client, which an admin must approve before it is monitored
+# unless SIGNUP_REQUIRES_APPROVAL is off. Coworkers who sign up later are
+# always approved by the client's own admin.
+SIGNUP_REQUIRES_APPROVAL = _env_bool("SIGNUP_REQUIRES_APPROVAL", True)
+SIGNUP_CHECK_MX = _env_bool("SIGNUP_CHECK_MX", True)
+# Users one self-registered client may have
+SIGNUP_MAX_SEATS = int(os.getenv("SIGNUP_MAX_SEATS") or 5)
+# Extra addresses told about registrations awaiting approval. Superusers
+# always are.
+SIGNUP_NOTIFY_EMAILS = _env_list("SIGNUP_NOTIFY_EMAILS")
+
+# Outgoing email: login codes, approval notices and match digests. Without EMAIL_HOST, codes are
 # printed to the server console instead of sent.
 EMAIL_HOST = os.getenv("EMAIL_HOST") or ""
 EMAIL_PORT = int(os.getenv("EMAIL_PORT") or 465)
@@ -229,6 +246,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "Watchman.context.membership",
             ],
         },
     },

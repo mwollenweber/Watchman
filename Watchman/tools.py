@@ -10,6 +10,8 @@ import io
 from tempfile import NamedTemporaryFile
 from time import time, sleep
 from django.db import IntegrityError
+from django.core.mail import send_mail
+from django.template.loader import render_to_string
 from django.conf import settings
 from Levenshtein import distance
 from django.utils import timezone
@@ -22,7 +24,11 @@ from Watchman.models import (
     Search,
     AlertConfig,
     DomainLists,
+    OwnedDomain,
+    ClientUser,
 )
+from Watchman.brand import BrandMatcher
+from accounts.email_domains import registrable_domain
 from Watchman.alerts.slackAlert import sendSlackMessage, sendSlackWebhook
 from Watchman.alerts.email import send_email
 from Watchman.settings import (
@@ -172,30 +178,44 @@ def diff_zone(zone):
         zone.save()
 
 
-def run_search(method, criteria, target_list, tolerance=None):
-    logger.info(f"running search: {method} {criteria}")
-
-    if f"{method}" == "substring":
-        logging.debug("trying substring")
-        match = MatchSubString(criteria)
-    elif f"{method}" == "regex":
-        logging.debug("trying regex")
-        match = MatchRegEx(criteria)
-    elif f"{method}" == "strdistance":
-        logging.debug("trying strdistance")
-        match = MatchEditDistance(criteria, tolerance=tolerance)
-    else:
-        logging.error(f"No match for {method}")
+def run_search(method, criteria, target_list, tolerance=None, search=None):
+    # Returns the names in target_list that match. For a "brand" search pass
+    # the Search too, so names under its client's own domains are left out.
+    match = get_matcher(method, criteria, tolerance=tolerance, search=search)
+    if match is None:
         return
-
+    logger.info(f"running search: {method} {criteria}")
     return match.run(target_list)
 
 
-def save_hits(search, hits, enrich_budget=None):
+def get_matcher(method, criteria, tolerance=None, search=None):
+    if f"{method}" == "substring":
+        return MatchSubString(criteria)
+    elif f"{method}" == "regex":
+        return MatchRegEx(criteria)
+    elif f"{method}" == "strdistance":
+        return MatchEditDistance(criteria, tolerance=tolerance)
+    elif f"{method}" == "brand":
+        return MatchBrand(criteria, own_domains=own_domains(search.client) if search else ())
+    logging.error(f"No match for {method}")
+    return None
+
+
+def own_domains(client):
+    # The client's domain and any others it has said are its own
+    owned = set(
+        OwnedDomain.objects.filter(client=client).values_list("domain", flat=True)
+    )
+    if client.domain:
+        owned.add(registrable_domain(client.domain) or client.domain.lower())
+    return owned
+
+
+def save_hits(search, hits, enrich_budget=None, reasons=None):
     # Saves a Match for each hit. A new match is enriched (MX and website
     # lookups, which can take seconds each) unless enrich_budget has run out;
     # None means no limit. Returns (matches enriched, new matches left
-    # without the lookups).
+    # without the lookups). reasons maps a hit to why it matched.
     enriched = 0
     unenriched = 0
     for h in hits:
@@ -206,6 +226,7 @@ def save_hits(search, hits, enrich_budget=None):
                 search=search,
                 defaults={
                     "last_modified": timezone.now(),
+                    "reason": (reasons or {}).get(h, ""),
                 },
             )
             if created and enrich_budget is not None and enriched >= enrich_budget:
@@ -223,42 +244,116 @@ def save_hits(search, hits, enrich_budget=None):
     return enriched, unenriched
 
 
-def run_searches():
-    logging.info("Running Searches")
-    # run the new domain as target list first
-    logger.info("Running newdomain searches")
-    target_list = NewDomain.objects.filter(is_expired=False).values_list(
-        "domain", flat=True
-    )
-    search_list = Search.objects.filter(
-        is_active=True, database__in=["newdomains", "all"]
-    )
-    for s in search_list:
-        if s.last_completed < timezone.now() - timedelta(seconds=s.update_interval):
-            if s.last_updated < timezone.now() - timedelta(
-                seconds=settings.MIN_UPDATE_INTERVAL
-            ):
-                logger.info(f"{s} on {len(target_list)} domains")
-                # todo = update status timestamps
-                hits = (
-                    run_search(s.method, s.criteria, target_list, tolerance=s.tolerance)
-                    or []
-                )
-                save_hits(s, hits)
-
-    run_cert_searches()
+DOMAIN_DATABASES = ["newdomains", "all"]
 
 
-def run_cert_searches(chunk_size=50000):
-    # Match hostnames from newly logged certificates. Every active search runs
-    # against them: "newcerts" searches see cert names only, "all" and
-    # "newdomains" see domains and cert names. CT_MATCH_NEWDOMAIN_SEARCHES
-    # set false leaves "newdomains" searches out.
-    # Each name is searched once, then marked processed.
+def cert_databases():
+    # "newcerts" searches see cert names only, "all" and "newdomains" see
+    # domains and cert names. CT_MATCH_NEWDOMAIN_SEARCHES set false leaves
+    # "newdomains" searches out.
     databases = ["newcerts", "all"]
     if settings.CT_MATCH_NEWDOMAIN_SEARCHES:
         databases.append("newdomains")
-    search_list = list(Search.objects.filter(is_active=True, database__in=databases))
+    return databases
+
+
+def runnable_searches():
+    # Searches that are switched on and belong to a client that has been
+    # approved. A self-registered client isn't monitored until then.
+    return Search.objects.filter(
+        is_active=True, is_approved=True, client__is_active=True
+    ).select_related("client")
+
+
+class SearchRun:
+    # Runs a list of searches over names fed to it in chunks, keeping one
+    # matcher per search and the count of matches left without MX and
+    # website lookups.
+    def __init__(self, search_list, enrich_budget=None):
+        self.matchers = []
+        for s in search_list:
+            matcher = get_matcher(s.method, s.criteria, tolerance=s.tolerance, search=s)
+            if matcher is not None:
+                self.matchers.append((s, matcher))
+        self.budget = enrich_budget
+        self.skipped_enrichment = 0
+
+    def search(self, names):
+        for s, matcher in self.matchers:
+            hits = matcher.run(names) or []
+            if not hits:
+                continue
+            enriched, unenriched = save_hits(
+                s, hits, enrich_budget=self.budget, reasons=getattr(matcher, "reasons", None)
+            )
+            if self.budget is not None:
+                self.budget -= enriched
+            self.skipped_enrichment += unenriched
+
+    def warn_skipped(self):
+        if self.skipped_enrichment:
+            logger.warning(
+                f"{self.skipped_enrichment} matches saved without MX and website "
+                f"lookups (CT_MAX_ENRICH_PER_RUN is {settings.CT_MAX_ENRICH_PER_RUN})"
+            )
+
+
+def chunked(names, chunk_size):
+    chunk = []
+    for name in names:
+        chunk.append(name)
+        if len(chunk) >= chunk_size:
+            yield chunk
+            chunk = []
+    if chunk:
+        yield chunk
+
+
+def run_searches():
+    # Each search is run once over every name already collected (its
+    # backfill), and from then on only over names that arrive later. Before,
+    # every search re-read every new domain on every run, which grew with
+    # each client added.
+    logging.info("Running Searches")
+    run_domain_searches()
+    run_cert_searches()
+    backfill_searches()
+
+
+def run_domain_searches(chunk_size=50000):
+    # Match newly registered domains that no search has seen yet, then mark
+    # them processed.
+    search_list = list(
+        runnable_searches().filter(
+            database__in=DOMAIN_DATABASES, backfilled_at__isnull=False
+        )
+    )
+    if not search_list:
+        # Leave domains unprocessed. A search added later reads every
+        # unexpired domain in its backfill anyway.
+        return 0
+    logger.info(f"Running {len(search_list)} newdomain searches")
+    pending = NewDomain.objects.filter(is_processed=False, is_expired=False)
+    names = pending.values_list("domain", flat=True).order_by("domain")
+    run = SearchRun(search_list)
+    count = 0
+    for chunk in chunked(names.iterator(chunk_size=1000), chunk_size):
+        run.search(chunk)
+        NewDomain.objects.filter(domain__in=chunk).update(is_processed=True)
+        count += len(chunk)
+    logger.info(f"Searched {count} new domains")
+    return count
+
+
+def run_cert_searches(chunk_size=50000):
+    # Match hostnames from newly logged certificates. Every search that has
+    # had its backfill runs against them; see cert_databases() for which.
+    # Each name is searched once, then marked processed.
+    search_list = list(
+        runnable_searches().filter(
+            database__in=cert_databases(), backfilled_at__isnull=False
+        )
+    )
     if not search_list:
         # Leave names unprocessed so the first search added sees the backlog
         return 0
@@ -268,39 +363,66 @@ def run_cert_searches(chunk_size=50000):
         is_processed=False, is_ignored=False, created__lte=timezone.now()
     )
     names = pending.values_list("name", flat=True).order_by("name")
-    count = 0
-    chunk = []
     # Cert names produce far more matches than new domains, and each MX and
     # website lookup can take seconds, so only this many matches per run are
     # enriched. The rest are saved without the lookups.
-    budget = settings.CT_MAX_ENRICH_PER_RUN
-    skipped_enrichment = 0
-
-    def search_chunk():
-        nonlocal budget, skipped_enrichment
-        for s in search_list:
-            hits = run_search(s.method, s.criteria, chunk, tolerance=s.tolerance) or []
-            enriched, unenriched = save_hits(s, hits, enrich_budget=budget)
-            budget -= enriched
-            skipped_enrichment += unenriched
+    run = SearchRun(search_list, enrich_budget=settings.CT_MAX_ENRICH_PER_RUN)
+    count = 0
+    for chunk in chunked(names.iterator(chunk_size=1000), chunk_size):
+        run.search(chunk)
         NewCert.objects.filter(name__in=chunk).update(is_processed=True)
-
-    for name in names.iterator(chunk_size=1000):
-        chunk.append(name)
-        if len(chunk) >= chunk_size:
-            search_chunk()
-            count += len(chunk)
-            chunk = []
-    if chunk:
-        search_chunk()
         count += len(chunk)
-    if skipped_enrichment:
-        logger.warning(
-            f"{skipped_enrichment} cert matches saved without MX and website "
-            f"lookups (CT_MAX_ENRICH_PER_RUN is {settings.CT_MAX_ENRICH_PER_RUN})"
-        )
+    run.warn_skipped()
     logger.info(f"Searched {count} new cert names")
     return count
+
+
+def backfill_searches(chunk_size=50000):
+    # Run searches that have never been run (new ones, and ones whose
+    # backfilled_at was cleared) over every name already collected, so a new
+    # client sees the lookalikes registered before it signed up. All of them
+    # share one pass over the names.
+    started = timezone.now()
+    search_list = list(runnable_searches().filter(backfilled_at__isnull=True))
+    if not search_list:
+        return 0
+    logger.info(f"Backfilling {len(search_list)} new searches")
+    # One client's first run can match hundreds of names, so the lookups are
+    # capped here as they are for cert names.
+    budget = settings.CT_MAX_ENRICH_PER_RUN
+
+    domain_searches = [s for s in search_list if s.database in DOMAIN_DATABASES]
+    if domain_searches:
+        run = SearchRun(domain_searches, enrich_budget=budget)
+        names = (
+            NewDomain.objects.filter(is_expired=False, is_ignored=False)
+            .values_list("domain", flat=True)
+            .order_by("domain")
+        )
+        for chunk in chunked(names.iterator(chunk_size=1000), chunk_size):
+            run.search(chunk)
+        run.warn_skipped()
+        budget = run.budget
+
+    databases = cert_databases()
+    cert_searches = [s for s in search_list if s.database in databases]
+    if cert_searches:
+        run = SearchRun(cert_searches, enrich_budget=budget)
+        names = (
+            NewCert.objects.filter(is_ignored=False)
+            .values_list("name", flat=True)
+            .order_by("name")
+        )
+        for chunk in chunked(names.iterator(chunk_size=1000), chunk_size):
+            run.search(chunk)
+        run.warn_skipped()
+
+    # Names that arrived during the backfill are still unprocessed, so the
+    # next run's incremental pass covers them.
+    Search.objects.filter(pk__in=[s.pk for s in search_list]).update(
+        backfilled_at=started, last_completed=timezone.now()
+    )
+    return len(search_list)
 
 
 def load_diff(domain_list, zone):
@@ -454,6 +576,25 @@ class MatchEditDistance(MatchMethod):
         return hit_list
 
 
+class MatchBrand(MatchMethod):
+    # Lookalikes of a client's domain label; see Watchman/brand.py.
+    # self.reasons says why each hit of the last run matched.
+    def __init__(self, criteria, own_domains=()):
+        self.name = "brand"
+        self.criteria = criteria
+        self.matcher = BrandMatcher(criteria, own_domains=own_domains)
+        self.reasons = {}
+
+    def run(self, target_list):
+        self.reasons = {}
+        check = self.matcher.check
+        for target in target_list:
+            reason = check(target)
+            if reason:
+                self.reasons[target] = reason
+        return list(self.reasons)
+
+
 def build_message(match):
     # see https://api.slack.com/messaging/webhooks
     domain = match.domain
@@ -500,12 +641,22 @@ def build_message(match):
 
 
 def run_alerts():
-    for m in Match.objects.filter(has_alerted=False).filter(is_fp=False).all():
+    # Matches wait for an alert until their client is approved, and ones the
+    # client has dismissed are never sent.
+    pending = Match.objects.filter(
+        has_alerted=False, is_fp=False, is_ignored=False, client__is_active=True
+    ).select_related("client", "search")
+    digests = {}
+    for m in pending:
         has_error = False
         config_list = (
             AlertConfig.objects.filter(client=m.client).filter(enabled=True).all()
         )
         for config in config_list:
+            if config.alert_type == "emailDigest":
+                # Sent once per client after the loop; no per-match lookups
+                digests.setdefault(m.client, []).append(m)
+                continue
             message, blocks = build_message(m)
             if config.alert_type == "slack":
                 logger.info("alert type = slackmsg")
@@ -521,15 +672,53 @@ def run_alerts():
             elif config.alert_type == "email":
                 logger.info("alert type = email")
                 send_email(config.settings, message)
-            elif a.alert_type == "s3":
+            elif config.alert_type == "s3":
                 logger.info("fixme: alert type = s3")
             else:
-                logger.error("Unhandled alert type: {a.alert_type}")
+                logger.error(f"Unhandled alert type: {config.alert_type}")
                 has_error = True
 
         if not has_error:
             m.has_alerted = True
             m.save()
+
+    for client, matches in digests.items():
+        try:
+            send_digest(client, matches)
+        except Exception:
+            logger.error(f"Failed to send the match digest for {client}", exc_info=True)
+
+
+DIGEST_MAX_MATCHES = 50
+
+
+def send_digest(client, matches):
+    # One email listing the client's new matches, to each of its users who
+    # hasn't turned the digest off. Returns the number of recipients.
+    recipients = list(
+        ClientUser.objects.filter(
+            client=client, is_approved=True, email_alerts=True, user__is_active=True
+        ).values_list("user__email", flat=True)
+    )
+    if not recipients or not matches:
+        return 0
+    matches = sorted(matches, key=lambda m: m.domain)
+    count = len(matches)
+    context = {
+        "client": client,
+        "matches": matches[:DIGEST_MAX_MATCHES],
+        "count": count,
+        "more": max(count - DIGEST_MAX_MATCHES, 0),
+        "base_url": settings.BASE_URL,
+    }
+    subject = (
+        f"Watchman: {count} new lookalike{'s' if count != 1 else ''} of {client.domain or client.name}"
+    )
+    body = render_to_string("email/digest.txt", context)
+    # One message each, so users don't see each other's addresses
+    for recipient in recipients:
+        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [recipient])
+    return len(recipients)
 
 
 def screenshot_url(url, sleep_time=1):

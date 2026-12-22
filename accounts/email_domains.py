@@ -1,0 +1,114 @@
+"""Decide whether an email address is a business address, and which domain it
+belongs to.
+
+Registration is for people who want to monitor their employer's domain, so an
+address at a free mailbox provider (gmail.com and the like) is turned away:
+anyone can get one, and it names no business. The provider list is
+accounts/data/free_email_domains.txt; EmailDomainRule rows in the admin block
+more domains or let a listed one through.
+"""
+
+import logging
+from functools import lru_cache
+from pathlib import Path
+
+import dns.exception
+import dns.resolver
+import tldextract
+from django.conf import settings
+
+logger = logging.getLogger(__name__)
+
+FREE_DOMAINS_FILE = Path(__file__).parent / "data" / "free_email_domains.txt"
+
+# The bundled copy of the public suffix list. Nothing is fetched at run time.
+_extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+
+class EmailDomainError(Exception):
+    """The address can't be used to register. The message is safe to show the user."""
+
+
+def registrable_domain(host):
+    """The domain someone registered: mail.corp.example.co.uk -> example.co.uk.
+
+    Returns "" for a host that isn't under a public suffix.
+    """
+    host = (host or "").strip().strip(".").lower()
+    return _extract(host).top_domain_under_public_suffix
+
+
+@lru_cache(maxsize=1)
+def free_email_domains():
+    domains = set()
+    for line in FREE_DOMAINS_FILE.read_text().splitlines():
+        line = line.split("#", 1)[0].strip().lower()
+        if line:
+            domains.add(line)
+    return frozenset(domains)
+
+
+def _candidates(host):
+    # host and each parent down to the registrable domain: a.b.example.com,
+    # b.example.com, example.com
+    registrable = registrable_domain(host)
+    names = []
+    while host:
+        names.append(host)
+        if host == registrable or "." not in host:
+            break
+        host = host.split(".", 1)[1]
+    return names
+
+
+def is_free_email_domain(host):
+    """True when `host` (or a parent of it) is a free mailbox provider."""
+    from .models import EmailDomainRule
+
+    names = _candidates((host or "").strip().lower())
+    rules = dict(
+        EmailDomainRule.objects.filter(domain__in=names).values_list("domain", "action")
+    )
+    # The most specific rule wins, and any rule beats the file
+    for name in names:
+        if name in rules:
+            return rules[name] == EmailDomainRule.BLOCK
+    return any(name in free_email_domains() for name in names)
+
+
+def accepts_mail(domain):
+    """True unless DNS says outright that `domain` can't receive mail.
+
+    A lookup that times out or fails counts as accepting, so a DNS problem on
+    our side doesn't turn people away.
+    """
+    try:
+        dns.resolver.resolve(domain, "MX", lifetime=5)
+        return True
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return False
+    except dns.exception.DNSException:
+        logger.warning("MX lookup for %s failed; letting it through", domain, exc_info=True)
+        return True
+
+
+def business_domain(email, check_mx=False):
+    """The registrable domain of a business email address.
+
+    Raises EmailDomainError for a free or disposable provider, a domain that
+    isn't registrable, or (with check_mx) one that can't receive mail.
+    """
+    host = (email or "").rsplit("@", 1)[-1].strip().lower()
+    domain = registrable_domain(host)
+    if not domain:
+        raise EmailDomainError("That doesn't look like a company email address.")
+    if is_free_email_domain(host):
+        raise EmailDomainError(
+            f"{host} is a personal email provider. Watchman monitors the domain "
+            "of your work email, so please sign up with your work address."
+        )
+    if check_mx and settings.SIGNUP_CHECK_MX and not accepts_mail(host):
+        raise EmailDomainError(
+            f"{host} doesn't accept email. Please check the address for typos."
+        )
+    return domain

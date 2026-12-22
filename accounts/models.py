@@ -236,3 +236,30 @@ class LoginCode(models.Model):
         if not used:
             raise LoginCodeError("That code has expired. Please request a new one.")
         return True
+
+
+class EmailDomainRule(models.Model):
+    """An override of the free-email-provider list (accounts/data/free_email_domains.txt).
+
+    "block" stops addresses at a domain from registering; "allow" lets a
+    domain on the list through. A rule covers the domain's subdomains.
+    """
+
+    BLOCK = "block"
+    ALLOW = "allow"
+    ACTION_CHOICES = ((BLOCK, "Block registration"), (ALLOW, "Allow registration"))
+
+    domain = models.CharField(max_length=255, unique=True)
+    action = models.CharField(max_length=8, choices=ACTION_CHOICES, default=BLOCK)
+    note = models.CharField(max_length=255, blank=True, default="")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["domain"]
+
+    def save(self, *args, **kwargs):
+        self.domain = (self.domain or "").strip().strip(".").lower()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.action} {self.domain}"

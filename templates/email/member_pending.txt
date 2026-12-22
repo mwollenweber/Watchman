@@ -1,0 +1,11 @@
+{{ member.email }} signed in to Watchman and asked to join {{ client.domain|default:client.name }}.
+
+{% if has_client_admin %}They can't see anything until you approve them on the Team page:
+
+    {{ base_url }}/dashboard/team/
+
+If you don't know them, remove the request there.{% else %}This client has no admin of its own, so the request is yours to approve:
+
+    {{ base_url }}/admin/Watchman/clientuser/
+
+Select the membership and choose "Approve selected memberships".{% endif %}

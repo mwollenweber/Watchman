@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <div class="row justify-content-center py-5">
+        <div class="col-lg-8 text-center">
+            <h1 class="display-5 fw-semibold">Know when someone registers a lookalike of your domain</h1>
+            <p class="lead text-body-secondary mt-3">
+                Watchman reads every newly registered domain and every newly issued TLS certificate,
+                and emails you when one imitates your company's domain. You hear about a phishing
+                domain when it's set up, not after it's used against you.
+            </p>
+            <form method="POST" action="{% url 'accounts:login' %}" class="row g-2 justify-content-center mt-4">
+                {% csrf_token %}
+                <div class="col-sm-7">
+                    <label for="landing-email" class="visually-hidden">Work email</label>
+                    <input id="landing-email" type="email" name="email" class="form-control form-control-lg" placeholder="you@yourcompany.com" autocomplete="email" required>
+                </div>
+                <div class="col-sm-auto">
+                    <button type="submit" class="btn btn-primary btn-lg w-100">Monitor my domain</button>
+                </div>
+            </form>
+            <p class="text-body-secondary mt-2">
+                Use your work email: we monitor the domain it's on. No password, we email you a sign-in code.
+            </p>
+        </div>
+    </div>
+
+    <div class="row g-4 py-4">
+        <div class="col-md-4">
+            <h2 class="h5">1. Sign in with your work email</h2>
+            <p class="text-body-secondary">
+                Enter the six-digit code we send you. Your address proves you belong to the domain,
+                so personal addresses such as gmail.com can't register.
+            </p>
+        </div>
+        <div class="col-md-4">
+            <h2 class="h5">2. We approve your company</h2>
+            <p class="text-body-secondary">
+                We review each new company before monitoring starts. Coworkers who sign in later
+                are approved by the first person from your company.
+            </p>
+        </div>
+        <div class="col-md-4">
+            <h2 class="h5">3. Get told about lookalikes</h2>
+            <p class="text-body-secondary">
+                One email when new lookalikes appear, or a message in Slack. Mark the ones that
+                are yours or harmless and they stay quiet.
+            </p>
+        </div>
+    </div>
+
+    <div class="row justify-content-center py-4">
+        <div class="col-lg-8">
+            <h2 class="h4">What it catches</h2>
+            <p class="text-body-secondary">If your address is at <code>example.com</code>, Watchman reports names like these:</p>
+            <table class="table">
+                <tbody>
+                    <tr><td><code>example.net</code>, <code>example.shop</code></td><td>Your name under another ending</td></tr>
+                    <tr><td><code>examp1e.com</code>, <code>exampel.com</code></td><td>Swapped, missing or lookalike characters</td></tr>
+                    <tr><td><code>example-login.com</code></td><td>Your name inside a longer one</td></tr>
+                    <tr><td><code>example.com.secure-site.net</code></td><td>Your name as a subdomain of someone else's, seen in its certificate</td></tr>
+                </tbody>
+            </table>
+            <p class="text-body-secondary">Each match shows whether the domain already has a website or receives email.</p>
+        </div>
+    </div>
+
+    {% if stats.zones or stats.certs %}
+    <div class="row text-center py-4 border-top">
+        {% if stats.zones %}
+        <div class="col-md-4">
+            <div class="h3 mb-0">{{ stats.zones }}</div>
+            <div class="text-body-secondary">top-level domains checked daily for new registrations</div>
+        </div>
+        {% endif %}
+        {% if stats.logs %}
+        <div class="col-md-4">
+            <div class="h3 mb-0">{{ stats.logs }}</div>
+            <div class="text-body-secondary">Certificate Transparency logs read</div>
+        </div>
+        {% endif %}
+        {% if stats.certs %}
+        <div class="col-md-4">
+            <div class="h3 mb-0">{{ stats.certs }}</div>
+            <div class="text-body-secondary">certificate hostnames seen in the last day</div>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endblock content %}
