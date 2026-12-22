@@ -41,7 +41,11 @@ check_postgres || exit 1
 python manage.py migrate
 python manage.py init_zones
 python manage.py enable_zone `echo $ENABLED_ZONES`
-echo "Create a Super User"
-python manage.py createsuperuser
+echo "Create an admin user. There are no passwords: you'll sign in with a code emailed to this address."
+ADMIN_EMAIL=""
+while [ -z "$ADMIN_EMAIL" ]; do
+    read -p "Admin email address: " ADMIN_EMAIL || { echo "No admin email given" >&2; exit 1; }
+done
+python manage.py createsuperuser --noinput --email "$ADMIN_EMAIL" || exit 1
 echo "Install Complete"
 echo "To run a daily update launch ./run-daily.sh"

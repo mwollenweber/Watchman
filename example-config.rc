@@ -12,7 +12,16 @@ export DOMAIN_BUCKET_NAME='domainlist'
 export NEWDOMAIN_BUCKET_NAME='newdomainlists'
 export AWS_ACCESS_KEY_ID=''
 export AWS_SECRET_ACCESS_KEY=''
-export REGION_NAME='us-east-1'# Web service (install-web.sh / run-web.sh). DEBUG is off under run-web.sh unless set here.
+export REGION_NAME='us-east-1'
+# Outgoing email for login codes. Leave EMAIL_HOST empty to print codes to the console.
+export EMAIL_HOST=''
+export EMAIL_PORT='465'
+export EMAIL_HOST_USER=''
+export EMAIL_HOST_PASSWORD=''
+export EMAIL_FROM=''
+# Set to false to stop unknown email addresses from registering themselves.
+export OPEN_REGISTRATION='true'
+# Web service (install-web.sh / run-web.sh). DEBUG is off under run-web.sh unless set here.
 # DJANGO_SECRET_KEY is required with DEBUG off; install-web.sh generates one if it's missing.
 export DJANGO_SECRET_KEY=''
 # Extra hostnames the site answers for; the host in BASE_URL is always allowed.
@@ -21,6 +30,8 @@ export WEB_BIND='0.0.0.0:8000'
 export WEB_WORKERS=3
 # Set to true behind a load balancer or proxy that terminates TLS.
 export USE_X_FORWARDED_PROTO='false'
+# Proxies of yours in front of the site: 1 for a load balancer alone, 2 for a CDN in front of one.
+export TRUSTED_PROXY_COUNT='1'
 # Certificate Transparency ingest. Set CT_ENABLED to false to skip it.
 export CT_ENABLED='true'
 # Newest entries read from each CT log per run, and the time limit for a run
