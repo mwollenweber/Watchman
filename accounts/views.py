@@ -53,15 +53,33 @@ def _ip_address(value):
         return None
 
 
+# The warning about requests with no address is logged once per process: on
+# a host in that state every sign-in request would repeat it.
+_warned_no_address = False
+
+
 def _client_ip(request):
     """The address the limits on codes are counted against. Always an IP
-    address, never empty."""
-    # X-Forwarded-For is only believed behind a proxy (USE_X_FORWARDED_PROTO),
-    # and then only its last entry, which the proxy added. Anything before
-    # that was sent by the client.
+    address, never empty. Worked out once per request."""
+    ip = getattr(request, "_login_client_ip", None)
+    if ip is None:
+        ip = request._login_client_ip = _find_client_ip(request)
+    return ip
+
+
+def _find_client_ip(request):
+    global _warned_no_address
+    # X-Forwarded-For is only believed behind a proxy (USE_X_FORWARDED_PROTO).
+    # Each proxy appends the address it was called from, so with one proxy
+    # the client is the last entry, and with a CDN in front of a load
+    # balancer (TRUSTED_PROXY_COUNT=2) the one before it. Anything further
+    # left was sent by the client. A header shorter than that came by a
+    # shorter route; its first entry is the best there is.
     forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
     if forwarded and getattr(settings, "SECURE_PROXY_SSL_HEADER", None):
-        ip = _ip_address(forwarded.split(",")[-1])
+        entries = forwarded.split(",")
+        hops = max(getattr(settings, "TRUSTED_PROXY_COUNT", 1), 1)
+        ip = _ip_address(entries[-min(hops, len(entries))])
         if ip:
             return ip
     ip = _ip_address(request.META.get("REMOTE_ADDR"))
@@ -69,11 +87,15 @@ def _client_ip(request):
         return ip
     # gunicorn on a unix socket gives no address. Every such request then
     # shares one allowance, which is strict but safe.
-    logger.warning(
-        "Sign-in request with no client address; counting it as %s. Behind a "
-        "proxy, set USE_X_FORWARDED_PROTO and have the proxy send X-Forwarded-For.",
-        UNKNOWN_IP,
-    )
+    if not _warned_no_address:
+        _warned_no_address = True
+        logger.warning(
+            "Sign-in requests are arriving with no client address and are all "
+            "counted as %s, so they share one allowance of login codes. Behind "
+            "a proxy, set USE_X_FORWARDED_PROTO and have the proxy send "
+            "X-Forwarded-For.",
+            UNKNOWN_IP,
+        )
     return UNKNOWN_IP
 
 
