@@ -156,7 +156,7 @@ Anyone can sign up at the front page with their work email. Watchman then monito
 
 1. **Work email only.** A new address at a free or disposable mailbox provider (gmail.com and so on) is refused, as is a domain with no MX record. The provider list is [accounts/data/free_email_domains.txt](accounts/data/free_email_domains.txt); add **Email domain rules** in the admin to block more domains (an ISP, a university) or to allow one that's on the list.
 2. **The first person from a domain** creates a client named after the domain and becomes its admin. The client starts inactive. Superusers and `SIGNUP_NOTIFY_EMAILS` are emailed.
-3. **You approve the client** at http://localhost:8000/admin/Watchman/client/?approval=pending: select it and choose **Approve selected clients**, or tick **Is active** on the client. Approval creates a `brand` search for the domain and an `emailDigest` alert, and emails the user. To turn a request down, delete the client. Staff see the waiting list on their dashboard.
+3. **You approve the client** at http://localhost:8000/admin/Watchman/client/?approval=pending: select it and choose **Approve selected clients**, or tick **Is active** on the client. Approval creates a `brand` search for the domain and an `emailDigest` alert, and emails the user. To turn a request down, select it and choose **Turn down selected sign-ups**: that removes the client and adds a block for its domain under **Email domain rules**, so it isn't set up again on the user's next visit. Remove the rule to let the domain back in. Staff see the waiting list on their dashboard.
 4. **Coworkers** who sign in later with an address at the same domain wait until the client's admin approves them on the Team page. A client set up by hand, with no admin of its own, sends these requests to you instead (**Client users** in the admin).
 5. **Results** appear on the user's dashboard after the next `run_searches`, which reads every name already collected for a new search.
 
@@ -296,7 +296,7 @@ All endpoints return JSON. Most require a signed-in session.
 
 | Endpoint | Auth | Description |
 | --- | --- | --- |
-| `GET /api/hits/` | User | Matches for your client (all clients for superusers). `?id=N` for one match, `&enrich=True` to add VirusTotal data. |
+| `GET /api/hits/` | User | Matches for your client (all clients for superusers). `?id=N` for one match. For staff, `&enrich=True` adds VirusTotal data. |
 | `GET /api/public_hits/` | None | Reviewed, public, non-false-positive matches from the last 30 days |
 | `GET /api/newdomains/` | None | New domains from the last 30 days |
 | `GET /newcerts/` | User | Page of hostnames from newly logged certificates, newest first. `?q=` filters by substring, `?page=` and `?per_page=` (up to 1000) page through them, `&format=json` for JSON. |

@@ -9,6 +9,7 @@ more domains or let a listed one through.
 """
 
 import logging
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -81,19 +82,35 @@ def is_free_email_domain(host):
 
 
 def accepts_mail(domain):
-    """True unless DNS says outright that `domain` can't receive mail.
+    """True unless DNS says outright that `domain` can't receive mail: the
+    name doesn't exist, it publishes a null MX ("0 ."), or it has neither an
+    MX record nor an address. A domain without an MX record takes mail at its
+    address record.
 
     A lookup that times out or fails counts as accepting, so a DNS problem on
     our side doesn't turn people away.
     """
-    try:
-        dns.resolver.resolve(domain, "MX", lifetime=5)
+    # Each lookup gets what is left of five seconds between them
+    deadline = time.monotonic() + 5
+    for record in ("MX", "A", "AAAA"):
+        try:
+            answer = dns.resolver.resolve(
+                domain, record, lifetime=max(deadline - time.monotonic(), 0.5)
+            )
+        except dns.resolver.NXDOMAIN:
+            return False
+        except dns.resolver.NoAnswer:
+            continue
+        except dns.exception.DNSException:
+            logger.warning(
+                "%s lookup for %s failed; letting it through", record, domain, exc_info=True
+            )
+            return True
+        if record == "MX":
+            # A null MX says the domain takes no mail at all
+            return any(str(getattr(mx, "exchange", "")) != "." for mx in answer)
         return True
-    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
-        return False
-    except dns.exception.DNSException:
-        logger.warning("MX lookup for %s failed; letting it through", domain, exc_info=True)
-        return True
+    return False
 
 
 def business_domain(email, check_mx=False):

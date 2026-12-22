@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from accounts.email_domains import (
     EmailDomainError,
+    accepts_mail,
     business_domain,
     is_free_email_domain,
     registrable_domain,
@@ -367,6 +368,26 @@ class DashboardTests(TestCase):
         self.assertFalse(OwnedDomain.objects.exists())
         self.assertEqual(Match.objects.filter(client=self.org, is_ignored=True).count(), 0)
 
+    def test_only_the_admin_can_change_the_teams_domains(self):
+        coworker, membership = register("bo@acme.com")
+        onboarding.approve_member(membership)
+        owned = OwnedDomain.objects.create(client=self.org, domain="acme-shop.net")
+        self.client.force_login(coworker)
+        page = self.client.get(reverse("dashboard"))
+        self.assertNotContains(page, "This is ours")
+        self.assertNotContains(page, reverse("owned_domain_remove", args=[owned.id]))
+        self.client.post(reverse("match_action", args=[self.match.id]), {"action": "ours"})
+        self.client.post(reverse("owned_domain_remove", args=[owned.id]))
+        self.match.refresh_from_db()
+        self.assertFalse(self.match.is_ignored)
+        self.assertEqual(
+            list(OwnedDomain.objects.values_list("domain", flat=True)), ["acme-shop.net"]
+        )
+        # They can still dismiss a single match
+        self.client.post(reverse("match_action", args=[self.match.id]), {"action": "fp"})
+        self.match.refresh_from_db()
+        self.assertTrue(self.match.is_fp)
+
     def test_removing_a_domain_keeps_matches_another_one_covers(self):
         shop = Match.objects.create(
             domain="shop.acme-login.net", client=self.org, search=self.search, is_ignored=True
@@ -576,6 +597,88 @@ class SearchRunTests(TestCase):
             sorted(Match.objects.values_list("domain", flat=True)),
             ["acme.com.evil.net", "acme.net", "acmee.org", "login.acme.com"],
         )
+
+
+class MailCheckTests(TestCase):
+    def lookups(self, **records):
+        # records: "MX"/"A"/"AAAA" -> an answer, or an exception to raise
+        def resolve(domain, record, lifetime=None):
+            result = records.get(record, dns.resolver.NoAnswer)
+            if isinstance(result, type) and issubclass(result, Exception):
+                raise result
+            return result
+
+        return mock.patch("dns.resolver.resolve", side_effect=resolve)
+
+    def mx(self, *exchanges):
+        return [mock.Mock(exchange=e) for e in exchanges]
+
+    def test_mx_record(self):
+        with self.lookups(MX=self.mx("mail.acme.com.")):
+            self.assertTrue(accepts_mail("acme.com"))
+
+    def test_no_mx_but_an_address(self):
+        with self.lookups(A=["192.0.2.1"]):
+            self.assertTrue(accepts_mail("acme.com"))
+        with self.lookups(AAAA=["2001:db8::1"]):
+            self.assertTrue(accepts_mail("acme.com"))
+
+    def test_no_mx_and_no_address(self):
+        with self.lookups():
+            self.assertFalse(accepts_mail("acme.com"))
+
+    def test_null_mx(self):
+        with self.lookups(MX=self.mx("."), A=["192.0.2.1"]):
+            self.assertFalse(accepts_mail("acme.com"))
+
+    def test_no_such_domain(self):
+        with self.lookups(MX=dns.resolver.NXDOMAIN, A=["192.0.2.1"]):
+            self.assertFalse(accepts_mail("acme.com"))
+
+    def test_failed_address_lookup_lets_it_through(self):
+        with self.lookups(A=dns.resolver.LifetimeTimeout):
+            self.assertTrue(accepts_mail("acme.com"))
+
+
+class RejectionTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser("root@watchman.example")
+        self.user, self.member = register("pat@pestco.com")
+        self.client.force_login(self.user)
+
+    def test_turned_down_sign_up_is_not_set_up_again(self):
+        onboarding.reject_client(self.member.client, rejected_by=self.admin)
+        mail.outbox.clear()
+        for _ in range(2):
+            response = self.client.get(reverse("dashboard"))
+            self.assertContains(response, "No company on this account")
+        self.assertFalse(Client.objects.filter(domain="pestco.com").exists())
+        self.assertEqual(len(mail.outbox), 0)
+        rule = EmailDomainRule.objects.get(domain="pestco.com")
+        self.assertEqual(rule.action, EmailDomainRule.BLOCK)
+        self.assertIn("root@watchman.example", rule.note)
+        # Nobody new from the domain can register either
+        with self.assertRaises(EmailDomainError):
+            business_domain("sam@mail.pestco.com")
+
+    def test_removing_the_rule_lets_the_domain_back_in(self):
+        onboarding.reject_client(self.member.client)
+        EmailDomainRule.objects.all().delete()
+        self.client.get(reverse("dashboard"))
+        self.assertTrue(Client.objects.filter(domain="pestco.com").exists())
+
+    def test_admin_action_only_turns_down_pending_sign_ups(self):
+        _, live = register("jo@acme.com", approve=True)
+        self.client.force_login(self.admin)
+        response = self.client.post(
+            "/admin/Watchman/client/",
+            {"action": "reject", "_selected_action": [self.member.client.pk, live.client.pk]},
+            follow=True,
+        )
+        self.assertContains(response, "Turned down 1 sign-up.")
+        self.assertContains(response, "waiting for approval")
+        self.assertEqual(list(Client.objects.values_list("domain", flat=True)), ["acme.com"])
+        self.assertFalse(EmailDomainRule.objects.filter(domain="acme.com").exists())
 
 
 class ReactivationTests(TestCase):

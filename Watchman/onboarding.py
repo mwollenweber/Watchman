@@ -24,6 +24,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 
 from accounts.email_domains import EmailDomainError, business_domain
+from accounts.models import EmailDomainRule
 from Watchman.brand import brand_label
 from Watchman.models import AlertConfig, Client, ClientUser, Search
 
@@ -156,6 +157,33 @@ def approve_client(client, approved_by=None, notify=True):
             {"client": client},
         )
     return client
+
+
+class NotPendingError(Exception):
+    """Only a sign-up that is still waiting for approval can be turned down."""
+
+
+def reject_client(client, rejected_by=None):
+    """Turn down a sign-up that is waiting for approval.
+
+    Deleting the client alone doesn't last: the user's next visit sets it up
+    again and the site's admins are emailed again. So its domain is blocked
+    from registering as well (an Email domain rule, which an admin can remove
+    to let the domain back in). Its users keep their accounts and are told
+    their address has no company here.
+    """
+    if not client.is_pending:
+        raise NotPendingError(f"{client} isn't waiting for approval.")
+    if client.domain:
+        note = f"Sign-up turned down {timezone.now():%Y-%m-%d}"
+        if rejected_by:
+            note += f" by {rejected_by.email}"
+        EmailDomainRule.objects.update_or_create(
+            domain=client.domain.strip().strip(".").lower(),
+            defaults={"action": EmailDomainRule.BLOCK, "note": note[:255]},
+        )
+    logger.info(f"Sign-up for {client} turned down")
+    client.delete()
 
 
 def restart_searches(client):

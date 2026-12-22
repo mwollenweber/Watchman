@@ -205,8 +205,12 @@ def match_action(request, member, match_id):
         match.save()
         messages.success(request, f"{match.domain} is back on the open list.")
     elif action == "ours":
+        # Hides every name under the domain from the whole team, now and in
+        # later runs, so it's the admin's call, as the Slack webhook is
         domain = registrable_domain(match.domain.lstrip("*."))
-        if not domain:
+        if not member.is_admin:
+            messages.error(request, "Only your team's admin can add to your domains.")
+        elif not domain:
             messages.error(request, f"{match.domain} isn't a registrable domain.")
         else:
             OwnedDomain.objects.get_or_create(
@@ -236,6 +240,9 @@ def match_action(request, member, match_id):
 @require_POST
 def owned_domain_remove(request, member, owned_id):
     owned = get_object_or_404(OwnedDomain, id=owned_id, client=member.client)
+    if not member.is_admin:
+        messages.error(request, "Only your team's admin can remove a domain.")
+        return redirect("dashboard")
     # Reopen what this domain dismissed, but not matches still under another
     # of the client's domains (a parent or a subdomain of this one)
     reopen = Match.objects.filter(

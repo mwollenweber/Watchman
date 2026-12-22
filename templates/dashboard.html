@@ -56,7 +56,7 @@
                         {% else %}
                         {% if not match.is_reviewed %}<button name="action" value="reviewed" class="btn btn-outline-secondary btn-sm">Seen</button>{% endif %}
                         <button name="action" value="fp" class="btn btn-outline-secondary btn-sm">False positive</button>
-                        <button name="action" value="ours" class="btn btn-outline-secondary btn-sm">This is ours</button>
+                        {% if member.is_admin %}<button name="action" value="ours" class="btn btn-outline-secondary btn-sm">This is ours</button>{% endif %}
                         {% endif %}
                     </form>
                 </td>
@@ -79,16 +79,18 @@
     {% endif %}
 
     <h2 class="h5 mt-5">Your domains</h2>
-    <p class="text-body-secondary">Names under these are never reported. Use "This is ours" on a match to add one.</p>
+    <p class="text-body-secondary">Names under these are never reported. {% if member.is_admin %}Use "This is ours" on a match to add one.{% else %}Your team's admin can add one from a match.{% endif %}</p>
     <ul class="list-group" style="max-width: 32rem">
         <li class="list-group-item"><code>{{ client.domain }}</code> <span class="text-body-secondary">from your email address</span></li>
         {% for owned in owned_domains %}
         <li class="list-group-item d-flex justify-content-between align-items-center">
             <code>{{ owned.domain }}</code>
+            {% if member.is_admin %}
             <form method="POST" action="{% url 'owned_domain_remove' owned.id %}">
                 {% csrf_token %}
                 <button class="btn btn-outline-secondary btn-sm">Remove</button>
             </form>
+            {% endif %}
         </li>
         {% endfor %}
     </ul>

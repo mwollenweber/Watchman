@@ -57,7 +57,7 @@ class ClientAdmin(admin.ModelAdmin):
     list_filter = [PendingFilter, "is_active", "is_verified"]
     search_fields = ["name", "domain"]
     readonly_fields = ["created", "approved_at", "approved_by"]
-    actions = ["approve", "deactivate"]
+    actions = ["approve", "reject", "deactivate"]
 
     def get_queryset(self, request):
         return super().get_queryset(request).annotate(user_count=Count("clientuser"))
@@ -86,6 +86,25 @@ class ClientAdmin(admin.ModelAdmin):
             f"Approved {count} client{'s' if count != 1 else ''}. Their first "
             "results appear after the next run_searches.",
         )
+
+    @admin.action(description="Turn down selected sign-ups (blocks the domain)")
+    def reject(self, request, queryset):
+        count = 0
+        for client in queryset:
+            try:
+                onboarding.reject_client(client, rejected_by=request.user)
+                count += 1
+            except onboarding.NotPendingError as exc:
+                self.message_user(
+                    request, f"{exc} Use \"Stop monitoring\" for it instead.", messages.ERROR
+                )
+        if count:
+            self.message_user(
+                request,
+                f"Turned down {count} sign-up{'s' if count != 1 else ''}. "
+                "Their domains can't register until you remove the rule "
+                "under Email domain rules.",
+            )
 
     @admin.action(description="Stop monitoring selected clients")
     def deactivate(self, request, queryset):
