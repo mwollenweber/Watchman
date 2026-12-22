@@ -104,7 +104,22 @@ class SignupFlowTests(TestCase):
         response = self.client.post(reverse("accounts:login"), {"email": "jo@gmail.com"})
         self.assertContains(response, "personal email provider")
         self.assertEqual(len(mail.outbox), 0)
-        self.assertEqual(LoginCode.objects.count(), 0)
+        self.assertFalse(LoginCode.objects.filter(expires_at__gt=timezone.now()).exists())
+
+    @override_settings(SIGNUP_CHECK_MX=True, LOGIN_CODE_MAX_PER_HOUR_PER_IP=3)
+    def test_refused_sign_ups_count_towards_the_limit_before_dns(self):
+        with mock.patch("dns.resolver.resolve", side_effect=dns.resolver.NXDOMAIN) as resolve:
+            for n in range(3):
+                response = self.client.post(reverse("accounts:login"), {"email": f"x@nomail{n}.com"})
+                self.assertContains(response, "doesn&#x27;t accept email")
+            response = self.client.post(reverse("accounts:login"), {"email": "x@nomail9.com"})
+        self.assertContains(response, "from your network")
+        self.assertEqual(resolve.call_count, 3)
+
+    def test_retrying_a_refused_address_shows_the_reason_again(self):
+        self.client.post(reverse("accounts:login"), {"email": "jo@gmail.com"})
+        response = self.client.post(reverse("accounts:login"), {"email": "jo@gmail.com"})
+        self.assertContains(response, "personal email provider")
 
     def test_existing_user_at_free_address_still_signs_in(self):
         User.objects.create_superuser("boss@gmail.com")
@@ -416,8 +431,23 @@ class BrandMatcherTests(TestCase):
         for name in ("example-login.com", "secure.example.com.evil.net", "*.myexampleshop.xyz"):
             self.assertEqual(self.check(name), "contains", name)
 
+    def test_lookalike_in_subdomain(self):
+        for name in ("examp1e.evil.com", "login.exampel.netlify.app",
+                     "ex\u0430mple.secure-login.net", "examp1e.azurewebsites.net"):
+            self.assertEqual(self.check(name), "lookalike", name)
+        # The real brand on a hosting platform is its own name there
+        self.assertEqual(self.check("example.azurewebsites.net"), "same name")
+        self.assertEqual(self.check("example.evil.com"), "contains")
+
+    def test_short_labels_are_not_looked_for_in_subdomains(self):
+        self.assertIsNone(self.check("ibm.example.org", label="ibm", own=("ibm.com",)))
+
+    def test_hosting_platform_names_belong_to_their_customer(self):
+        self.assertEqual(registrable_domain("login.examplecorp.web.app"), "examplecorp.web.app")
+        self.assertIsNone(self.check("www.example.github.io", own=("example.github.io",)))
+
     def test_unrelated(self):
-        for name in ("sample.com", "temple.org", "localhost", "exams.com"):
+        for name in ("sample.com", "temple.org", "localhost", "exams.com", "www.sample.com"):
             self.assertIsNone(self.check(name), name)
 
     def test_short_labels_only_match_exactly(self):
@@ -562,6 +592,36 @@ class DigestTests(TestCase):
         run_alerts()
         self.assertEqual(len(mail.outbox), 0)
         self.assertFalse(Match.objects.get().has_alerted)
+
+    def test_failed_digest_is_sent_again_next_run(self):
+        self.add("acme.net")
+        with mock.patch("Watchman.tools.send_mail", side_effect=OSError("SMTP down")):
+            run_alerts()
+        self.assertFalse(Match.objects.get().has_alerted)
+        run_alerts()
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(Match.objects.get().has_alerted)
+
+    def test_broken_slack_webhook_does_not_stop_other_clients(self):
+        AlertConfig.objects.create(
+            client=self.org, alert_type="slackWebhook",
+            settings={"webhook": "https://hooks.slack.com/services/revoked"},
+        )
+        _, other = register("ann@initech.com", approve=True)
+        broken = self.add("acme.net")
+        fine = Match.objects.create(
+            domain="initech.net", client=other.client,
+            search=Search.objects.get(client=other.client),
+        )
+        mail.outbox.clear()
+        with mock.patch("Watchman.tools.build_message", return_value=("m", [])), \
+                mock.patch("Watchman.tools.sendSlackWebhook", side_effect=AssertionError):
+            run_alerts()
+        broken.refresh_from_db()
+        fine.refresh_from_db()
+        self.assertFalse(broken.has_alerted)
+        self.assertTrue(fine.has_alerted)
+        self.assertEqual([m.to for m in mail.outbox], [["ann@initech.com"]])
 
 
 class LoginCodeCommandTests(TestCase):

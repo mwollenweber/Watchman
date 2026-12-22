@@ -15,6 +15,12 @@ is compared with the criteria:
   contains    the label appears inside the name (example-login.com,
               example.com.evil.net). Only for labels of 5 or more characters.
 
+Labels of 5 or more characters are also looked for in the subdomains, with the
+same lookalike tests: examp1e.evil.com and paypa1-login.web.app are where
+much phishing sits. Hosting platforms on the public suffix list's private
+section count as suffixes, so examp1e.azurewebsites.net is a domain of its
+own rather than a subdomain of azurewebsites.net.
+
 Names under the client's own domains are never matches. Without that, every
 certificate the client issues for itself would be one.
 """
@@ -33,7 +39,11 @@ MIN_FUZZY_LENGTH = 5
 MIN_CONTAINS_LENGTH = 5
 
 # The bundled copy of the public suffix list. Nothing is fetched at run time.
-_extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+# Private suffixes (azurewebsites.net, github.io, web.app...) included, since
+# each name under one belongs to a different customer of that platform.
+_extract = tldextract.TLDExtract(
+    suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
+)
 
 # Characters commonly swapped in for a Latin letter. Not the full Unicode
 # confusables table: these are the ones that survive in domain names.
@@ -104,17 +114,21 @@ def brand_label(domain):
 
 @lru_cache(maxsize=200000)
 def split_name(name):
-    """(registrable domain, its label, skeleton of the label, name without
-    the public suffix)."""
+    """(registrable domain, its label, skeleton of the label, skeleton of the
+    name without the public suffix, the subdomain's labels as
+    (label, skeleton) pairs)."""
     name = name.lower().strip(".")
     if name.startswith("*."):
         name = name[2:]
     parts = _extract(name)
     registrable = parts.top_domain_under_public_suffix
     if not registrable:
-        return "", "", "", ""
-    rest = f"{parts.subdomain}.{parts.domain}" if parts.subdomain else parts.domain
-    return registrable, parts.domain, skeleton(parts.domain), rest
+        return "", "", "", "", ()
+    sub_labels = tuple(
+        (label, skeleton(label)) for label in parts.subdomain.split(".") if label
+    )
+    rest = ".".join([s for _, s in sub_labels] + [skeleton(parts.domain)])
+    return registrable, parts.domain, skeleton(parts.domain), rest, sub_labels
 
 
 class BrandMatcher:
@@ -135,18 +149,31 @@ class BrandMatcher:
         """Why `name` matches, or None if it doesn't."""
         if not self.label:
             return None
-        registrable, raw_label, label, rest = split_name(name)
+        registrable, raw_label, label, rest, sub_labels = split_name(name)
         if not registrable or registrable in self.own_domains:
             return None
         if raw_label == self.raw_label:
             return REASON_SAME
-        if label == self.label or label.replace("-", "") == self.label:
+        if self._looks_like(label):
             return REASON_LOOKALIKE
-        if self.max_distance and (
-            OSA.distance(label, self.label, score_cutoff=self.max_distance)
-            <= self.max_distance
-        ):
-            return REASON_LOOKALIKE
-        if self.match_contains and (self.label in label or self.label in rest):
+        if not self.match_contains:
+            return None
+        # Subdomains: the brand itself there is "contains", as before; an
+        # imitation of it is a lookalike
+        for raw_sub, sub in sub_labels:
+            if raw_sub == self.raw_label:
+                return REASON_CONTAINS
+            if self._looks_like(sub):
+                return REASON_LOOKALIKE
+        if self.label in rest:
             return REASON_CONTAINS
         return None
+
+    def _looks_like(self, label):
+        # `label` is a skeleton
+        if label == self.label or label.replace("-", "") == self.label:
+            return True
+        return bool(self.max_distance) and (
+            OSA.distance(label, self.label, score_cutoff=self.max_distance)
+            <= self.max_distance
+        )

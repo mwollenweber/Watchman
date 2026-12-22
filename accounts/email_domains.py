@@ -22,7 +22,11 @@ logger = logging.getLogger(__name__)
 FREE_DOMAINS_FILE = Path(__file__).parent / "data" / "free_email_domains.txt"
 
 # The bundled copy of the public suffix list. Nothing is fetched at run time.
-_extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+# Its private section (azurewebsites.net, github.io...) counts, so a name on a
+# hosting platform reduces to that customer's name, not the whole platform.
+_extract = tldextract.TLDExtract(
+    suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True
+)
 
 
 class EmailDomainError(Exception):

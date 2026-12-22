@@ -153,31 +153,7 @@ class LoginCode(models.Model):
         """
         email = normalize_email(email)
         now = timezone.now()
-        hour_ago = now - timedelta(hours=1)
-
-        # Counted per network, so requests from elsewhere can't use up the
-        # owner's allowance. Guessing is capped per address in verify().
-        recent = cls.objects.filter(email=email, created__gt=hour_ago, requested_ip=ip)
-        if recent.count() >= settings.LOGIN_CODE_MAX_PER_HOUR:
-            raise LoginCodeError(
-                "Too many codes have been requested for that address. "
-                "Please try again in an hour."
-            )
-        if ip:
-            from_ip = cls.objects.filter(requested_ip=ip, created__gt=hour_ago).count()
-            if from_ip >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_IP:
-                raise LoginCodeError(
-                    "Too many codes have been requested from your network. "
-                    "Please try again in an hour."
-                )
-        latest = recent.first()
-        if latest:
-            wait = settings.LOGIN_CODE_RESEND_SECONDS - (now - latest.created).total_seconds()
-            if wait > 0:
-                raise LoginCodeError(
-                    f"A code was just sent. Please wait {int(wait) + 1} seconds "
-                    "before requesting another."
-                )
+        cls.check_limits(email, ip, now)
 
         if replaces:
             cls.objects.filter(
@@ -195,6 +171,55 @@ class LoginCode(models.Model):
             requested_ip=ip,
         )
         return login_code, code
+
+    @classmethod
+    def record_refused(cls, email, ip=None):
+        """Note a request that was turned away before any code was made (an
+        address that may not register). It counts towards the hourly limits,
+        so the checks behind the refusal can't be run without limit."""
+        now = timezone.now()
+        return cls.objects.create(
+            email=normalize_email(email),
+            code_hash=cls.hash_code(email, secrets.token_hex(32)),
+            created=now,
+            expires_at=now,
+            requested_ip=ip,
+        )
+
+    @classmethod
+    def check_limits(cls, email, ip=None, now=None):
+        """Raise LoginCodeError if a code for `email` may not be requested
+        from `ip` now. issue() calls this; views call it first when they do
+        slow checks of their own before issuing."""
+        email = normalize_email(email)
+        now = now or timezone.now()
+        hour_ago = now - timedelta(hours=1)
+
+        # Counted per network, so requests from elsewhere can't use up the
+        # owner's allowance. Guessing is capped per address in verify().
+        recent = cls.objects.filter(email=email, created__gt=hour_ago, requested_ip=ip)
+        if recent.count() >= settings.LOGIN_CODE_MAX_PER_HOUR:
+            raise LoginCodeError(
+                "Too many codes have been requested for that address. "
+                "Please try again in an hour."
+            )
+        if ip:
+            from_ip = cls.objects.filter(requested_ip=ip, created__gt=hour_ago).count()
+            if from_ip >= settings.LOGIN_CODE_MAX_PER_HOUR_PER_IP:
+                raise LoginCodeError(
+                    "Too many codes have been requested from your network. "
+                    "Please try again in an hour."
+                )
+        # Refused requests (expired the moment they were made) count above,
+        # but aren't a code that was "just sent"
+        latest = recent.filter(expires_at__gt=F("created")).first()
+        if latest:
+            wait = settings.LOGIN_CODE_RESEND_SECONDS - (now - latest.created).total_seconds()
+            if wait > 0:
+                raise LoginCodeError(
+                    f"A code was just sent. Please wait {int(wait) + 1} seconds "
+                    "before requesting another."
+                )
 
     @classmethod
     def recent_failures(cls, email, now=None):

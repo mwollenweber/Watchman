@@ -642,43 +642,38 @@ def build_message(match):
 
 def run_alerts():
     # Matches wait for an alert until their client is approved, and ones the
-    # client has dismissed are never sent.
+    # client has dismissed are never sent. A match is marked alerted only
+    # once every one of its client's alerts went out, digest included; a
+    # failure leaves it for the next run, and one client's broken alert
+    # (a revoked Slack webhook, say) doesn't stop anyone else's.
     pending = Match.objects.filter(
         has_alerted=False, is_fp=False, is_ignored=False, client__is_active=True
     ).select_related("client", "search")
     digests = {}
     for m in pending:
         has_error = False
+        in_digest = False
         config_list = (
             AlertConfig.objects.filter(client=m.client).filter(enabled=True).all()
         )
         for config in config_list:
             if config.alert_type == "emailDigest":
                 # Sent once per client after the loop; no per-match lookups
-                digests.setdefault(m.client, []).append(m)
+                in_digest = True
                 continue
-            message, blocks = build_message(m)
-            if config.alert_type == "slack":
-                logger.info("alert type = slackmsg")
-                sendSlackMessage(
-                    config.settings["apikey"], config.settings["channel"], message
+            try:
+                send_alert(config, m)
+            except Exception:
+                logger.error(
+                    f"{config.alert_type} alert for {m} failed", exc_info=True
                 )
-            elif config.alert_type == "slackWebhook":
-                logger.info("slackwebhook")
-                webhook = config.settings["webhook"]
-                sendSlackWebhook(webhook, message, blocks)
-            elif config.alert_type == "gmail":
-                logger.info("fixme: alert type = gmail")
-            elif config.alert_type == "email":
-                logger.info("alert type = email")
-                send_email(config.settings, message)
-            elif config.alert_type == "s3":
-                logger.info("fixme: alert type = s3")
-            else:
-                logger.error(f"Unhandled alert type: {config.alert_type}")
                 has_error = True
 
-        if not has_error:
+        if has_error:
+            continue
+        if in_digest:
+            digests.setdefault(m.client, []).append(m)
+        else:
             m.has_alerted = True
             m.save()
 
@@ -687,6 +682,28 @@ def run_alerts():
             send_digest(client, matches)
         except Exception:
             logger.error(f"Failed to send the match digest for {client}", exc_info=True)
+            continue
+        Match.objects.filter(pk__in=[m.pk for m in matches]).update(has_alerted=True)
+
+
+def send_alert(config, m):
+    # One alert of one match. Raises when it couldn't be sent.
+    message, blocks = build_message(m)
+    if config.alert_type == "slack":
+        logger.info("alert type = slackmsg")
+        sendSlackMessage(config.settings["apikey"], config.settings["channel"], message)
+    elif config.alert_type == "slackWebhook":
+        logger.info("slackwebhook")
+        sendSlackWebhook(config.settings["webhook"], message, blocks)
+    elif config.alert_type == "gmail":
+        logger.info("fixme: alert type = gmail")
+    elif config.alert_type == "email":
+        logger.info("alert type = email")
+        send_email(config.settings, message)
+    elif config.alert_type == "s3":
+        logger.info("fixme: alert type = s3")
+    else:
+        raise ValueError(f"Unhandled alert type: {config.alert_type}")
 
 
 DIGEST_MAX_MATCHES = 50

@@ -131,8 +131,15 @@ def login(request):
             replaces = None
             if request.session.get(SESSION_EMAIL) == email:
                 replaces = request.session.get(SESSION_CODE)
+            ip = _client_ip(request)
             try:
-                check_can_register(email)
+                # Limits first: the registration check can wait seconds on DNS
+                LoginCode.check_limits(email, ip)
+                try:
+                    check_can_register(email)
+                except EmailDomainError:
+                    LoginCode.record_refused(email, ip)
+                    raise
                 login_code = send_login_code(request, email, replaces=replaces)
             except (EmailDomainError, LoginCodeError) as exc:
                 form.add_error("email", str(exc))
